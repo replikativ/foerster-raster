@@ -69,7 +69,7 @@ transform:
       (recur (inc i) (n/+ acc (dist/logpdf (dist/->Normal mu sigma) (ra/aget ys i))))
       acc)))
 
-(infer/infer (spin (sample (block/block-dist mean-scale {:ys ys :cnt n}) :id :th :init [0.0 0.0]))
+(infer/infer #(task (sample (block/block-dist mean-scale {:ys ys :cnt n}) :id :th :init [0.0 0.0]))
              {:method :nuts :iterations 1000 :chains 4 :burn 500})
 ```
 
@@ -84,9 +84,9 @@ hold θ. Gradients are taken with respect to those slots only (raster's
 (require '[org.replikativ.foerster-raster.block :as rb]
          '[org.replikativ.foerster.block :as block]
          '[org.replikativ.foerster.core :as infer]
-         '[org.replikativ.foerster.kernel :as k]
+         '[org.replikativ.foerster.moves.kernel :as k]
          '[org.replikativ.foerster.effects :refer [sample]]
-         '[org.replikativ.spindel.spin.cps :refer [spin]]
+         '[org.replikativ.spindel.core :refer [task]]
          '[raster.core :refer [deftm]]
          '[raster.numeric :as n]
          '[raster.arrays :as ra]
@@ -116,7 +116,7 @@ hold θ. Gradients are taken with respect to those slots only (raster's
 (def inputs {:ys (double-array ys) :cnt (quot (count ys) 2) :s0 3.0 :s 1.0})
 
 ;; HMC-within-Gibbs, two chains
-(infer/kernel-infer (spin (sample (block/block-dist gauss inputs) :id :mu :init [0.0 0.0]))
+(infer/kernel-infer #(task (sample (block/block-dist gauss inputs) :id :mu :init [0.0 0.0]))
                     (k/hmc-kernel 1500 {:step-size 0.1 :steps 8 :samples :all :burn 100})
                     2)
 ```

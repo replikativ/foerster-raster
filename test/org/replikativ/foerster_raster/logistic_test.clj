@@ -9,13 +9,9 @@
             [org.replikativ.foerster.block :as block]
             [org.replikativ.foerster.core :as infer]
             [org.replikativ.foerster.effects :refer [sample]]
-            [org.replikativ.foerster.kernel :as k]
+            [org.replikativ.foerster.moves.kernel :as k]
             [org.replikativ.foerster.measure :as m]
-            [org.replikativ.foerster.random :as random]
-            [org.replikativ.spindel.effects.await :as aw]
-            [org.replikativ.spindel.engine.context :as ctx]
-            [org.replikativ.spindel.engine.core :as ec]
-            [org.replikativ.spindel.spin.cps :refer [spin]]
+            [org.replikativ.spindel.core :as sp :refer [task]]
             [raster.arrays :as ra]
             [raster.core :refer [deftm]]
             [raster.math :as rm]
@@ -94,18 +90,19 @@
       (mapv (fn [j] (/ (reduce + (map (fn [^doubles th w] (* w (aget th j))) cells ws)) z)) [0 1 2]))))
 
 (deftest hmc-on-the-logistic-block-recovers-the-posterior
-  (random/set-seed! 13)
-  (let [root (ctx/create-execution-context)
+  (let [root (sp/world)
         draws (try
-                (binding [ec/*execution-context* root]
-                  (let [meas (deref (future @(spin (aw/await
-                                                    (infer/kernel-infer
-                                                     (spin (sample (block/block-dist raster-logreg inputs) :id :beta :init [0.0 0.0 0.0]))
-                                                     (k/hmc-kernel 2000 {:step-size 0.15 :steps 10 :samples :all :burn 200})
-                                                     2 {}))))
-                                    300000 ::timeout)]
+                (sp/with-world root
+                  (let [model #(task (sample (block/block-dist raster-logreg inputs)
+                                             :id :beta :init [0.0 0.0 0.0]))
+                        kernel (k/hmc-kernel 2000 {:step-size 0.15 :steps 10 :samples :all :burn 200})
+                        meas (sp/value (infer/kernel-infer model kernel 2 {:seed 13}) 300000 ::timeout)]
+                    (when (= ::timeout meas)
+                      (throw (ex-info "Logistic HMC test timed out" {})))
                     (mapv (comp m/get-value first) (m/get-particles meas))))
-                (finally (ctx/stop-context! root)))]
+                (finally
+                  (sp/release-world! root)
+                  (sp/await-complete root)))]
     (doseq [j [0 1 2]]
       (let [mu (/ (reduce + (map #(nth % j) draws)) (count draws))
             exact (nth @quadrature-means j)]

@@ -1,7 +1,7 @@
 ;; Radon varying intercepts as a raster defdensity (gradient by raster's
 ;; reverse mode), NUTS through foerster — the like-for-like counterpart to
 ;; PyMC's autodiff. Run from this checkout:
-;;   clojure -J-Xmx3g -M -i bench/radon.clj
+;;   clojure -M:jvm -i bench/radon.clj
 (ns bench.radon
   (:require [clojure.string :as str]
             [org.replikativ.foerster-raster.block :refer [defdensity]]
@@ -9,9 +9,7 @@
             [org.replikativ.foerster.core :as infer]
             [org.replikativ.foerster.diagnostics :as d]
             [org.replikativ.foerster.effects :refer [sample]]
-            [org.replikativ.foerster.random :as random]
-            [org.replikativ.spindel.core :as sp]
-            [org.replikativ.spindel.spin.cps :refer [spin]]
+            [org.replikativ.spindel.core :as sp :refer [task]]
             [raster.arrays :as ra]
             [raster.math :as rm]
             [raster.numeric :as n]))
@@ -34,7 +32,7 @@
         acc))))
 
 (def data
-  (let [[_ & lines] (str/split-lines (slurp "../foerster-compare/experiments/comparison/data/radon.csv"))
+  (let [[_ & lines] (str/split-lines (slurp "../foerster/experiments/comparison/data/radon.csv"))
         rows (mapv #(let [[c f y] (str/split % #",")] [(Long/parseLong c) (Double/parseDouble f) (Double/parseDouble y)]) lines)]
     {:county (long-array (map first rows)) :floor (double-array (map second rows))
      :y (double-array (map #(nth % 2) rows)) :cnt (count rows) :counties 85}))
@@ -48,12 +46,19 @@
                    (/ (- (ld u data) (ld dn data)) (* 2 h))))]
   (println :grad-check-max-err (apply max (map #(Math/abs (- (aget ^doubles g %) (fd %))) [0 1 2 3 4 50 88]))))
 
-(def world (sp/create-execution-context))
-(defn run* [seed] (random/set-seed! seed)
-  (let [t0 (System/nanoTime)
-        r (sp/with-context world @(infer/infer (spin (sample (block/block-dist radon data) :id :theta :init (vec (repeat 89 0.0))))
-                                               {:method :nuts :iterations 2000 :burn 1000 :chains 4}))]
-    [r (/ (- (System/nanoTime) t0) 1e9)]))
+(defn run* [seed]
+  (let [world (sp/world)
+        model #(task (sample (block/block-dist radon data) :id :theta :init (vec (repeat 89 0.0))))]
+    (try
+      (sp/with-world world
+        (let [t0 (System/nanoTime)
+              result (sp/value (infer/infer model {:method :nuts :iterations 2000 :burn 1000
+                                                   :chains 4 :seed seed}))]
+          [result (/ (- (System/nanoTime) t0) 1e9)]))
+      (finally
+        (sp/release-world! world)
+        (sp/await-complete world)))))
+
 (let [[_ t1] (run* 3) [r t2] (run* 3)
       nat (fn [i] #(nth (block/constrain radon %) i))]
   (println :first_s t1 :warm_s t2)
