@@ -1,8 +1,6 @@
 {:paths ["src"]
  :deps {org.clojure/clojure {:mvn/version "1.12.1"}
-        ;; Pin the 0.2 source until an equivalent Maven release is available.
-        org.replikativ/foerster {:git/url "https://github.com/replikativ/foerster.git"
-                                :git/sha "b7ced0c7d769401793c3b3f3d06b0cc8aa62a4ec"}
+        org.replikativ/foerster {:mvn/version "0.2.142"}
         org.replikativ/raster {:mvn/version "0.2.1674"}}
  :aliases
  {;; raster's compiler JVM options
