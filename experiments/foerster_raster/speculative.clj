@@ -16,15 +16,12 @@
   compares, on one prompt, the mean per-token log p of continuations drawn
   from p directly, from q alone, and by speculative SMC, and reports how far
   the weights degenerate (the mean log Ẑ)."
-  (:refer-clojure :exclude [await])
   (:require [org.replikativ.foerster.core :as infer]
             [org.replikativ.foerster.measure :as m]
             [org.replikativ.foerster.random :as random]
-            [org.replikativ.foerster.steer :as steer]
-            [org.replikativ.spindel.effects.await :refer [await]]
-            [org.replikativ.spindel.engine.context :as context]
-            [org.replikativ.spindel.engine.core :as ec]
-            [org.replikativ.spindel.spin.cps :refer [spin]]
+            [org.replikativ.foerster.weights :as weights]
+            [org.replikativ.foerster.inference.steer :as steer]
+            [org.replikativ.spindel.core :as sp]
             [pretrained.continuation :as cont]
             [pretrained.lm :as lm]))
 
@@ -67,7 +64,7 @@
         (for [[k model] models]
           [k (cont/export-cpu (cont/start-cpu model prompt-ids {:max-position max-position}))])))
 
-(defn- chunk
+(defn- draw-chunk
   "`state` extended by `k` tokens drawn from `:q` and scored by `:p`, or drawn
   from `:p` alone when `proposal` is :p."
   [models state k max-position proposal]
@@ -88,28 +85,32 @@
               (recur (inc i) q' p' (conj tokens t) (+ log-p lp) (+ log-w (- lp lq))))))))))
 
 (defn speculative-model
-  "The `steer` program drawing `n-tokens` after `prompt-ids` in chunks of
+  "A task factory for drawing `n-tokens` after `prompt-ids` in chunks of
   `k`: from q weighted to p (`proposal` :q), or from p directly (:p)."
   [models prompt-ids {:keys [n-tokens k proposal] :or {proposal :q}}]
-  (let [max-position (+ (count prompt-ids) n-tokens 1)]
-    (steer/model {:init (start models prompt-ids max-position)
-                  :step #(chunk models % k max-position proposal)
-                  :done? #(>= (count (:tokens %)) n-tokens)
-                  :value :log-w
-                  :reward :log-w
-                  ;; the trace keeps the text, not the caches
-                  :record #(select-keys % [:tokens :log-p :log-w])
-                  :max-steps (inc (quot n-tokens k))})))
+  (let [max-position (+ (count prompt-ids) n-tokens 1)
+        initial (start models prompt-ids max-position)]
+    (fn []
+      (steer/model {:init initial
+                    :step #(draw-chunk models % k max-position proposal)
+                    :done? #(>= (count (:tokens %)) n-tokens)
+                    :value :log-w
+                    :reward :log-w
+                    ;; Keep the text in the trace and the caches in the task.
+                    :record #(select-keys % [:tokens :log-p :log-w])
+                    :max-steps (inc (quot n-tokens k))}))))
 
 (defn run-smc
   "Speculative SMC with `n` particles; resolves the measure."
   [models prompt-ids n opts]
-  (let [ctx (context/create-execution-context)]
+  (let [world (sp/world)]
     (try
-      (binding [ec/*execution-context* ctx]
-        @(spin (await (infer/smc-infer (speculative-model models prompt-ids opts) n
-                                       {:resampling :stratified :resample-threshold 0.5}))))
-      (finally (context/stop-context! ctx)))))
+      (sp/with-world world
+        (sp/value (infer/smc-infer (speculative-model models prompt-ids opts) n
+                                  {:resampling :stratified :resample-threshold 0.5})))
+      (finally
+        (sp/release-world! world)
+        (sp/await-complete world)))))
 
 (defn- per-token [state] (/ (:log-p state) (count (:tokens state))))
 
@@ -126,7 +127,7 @@
         ;; each run reduced at once: a measure's particles hold KV caches
         summary (fn [ms]
                   (let [ps (m/get-particles ms)
-                        ws (m/normalize-log-weights (mapv second ps))
+                        ws (weights/normalize-log-weights (mapv second ps))
                         values (mapv (comp per-token m/get-value first) ps)]
                     {:values values
                      :estimate (reduce + (map * ws values))

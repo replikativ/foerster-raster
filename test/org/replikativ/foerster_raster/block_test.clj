@@ -5,19 +5,15 @@
             [org.replikativ.foerster-raster.block :as rb]
             [org.replikativ.foerster.block :as block]
             [org.replikativ.foerster.core :as infer]
-            [org.replikativ.foerster.kernel :as k]
+            [org.replikativ.foerster.moves.kernel :as k]
             [org.replikativ.foerster.measure :as m]
             [org.replikativ.foerster.effects :refer [sample]]
-            [org.replikativ.spindel.engine.context :as ctx]
-            [org.replikativ.spindel.engine.core :as ec]
-            [org.replikativ.spindel.effects.await :as aw]
-            [org.replikativ.spindel.spin.cps :refer [spin]]
+            [org.replikativ.spindel.core :as sp :refer [task]]
             [raster.core :refer [deftm]]
             [raster.ad.reverse :as rev]
             [raster.numeric :as n]
             [raster.arrays :as ra]
-            [raster.sci.distributions :as dist]
-            [org.replikativ.foerster.random :as random]))
+            [raster.sci.distributions :as dist]))
 
 ;; μ ∈ R², μ_j ~ N(0, s0²), y_ij ~ N(μ_j, s²); the observations interleaved
 ;; in one array, the prior seeding the loop's accumulator.
@@ -91,18 +87,18 @@
             (is (< (Math/abs (- fd (aget ^doubles g j))) 1e-4))))))))
 
 (defn- run-chain [b seed]
-  (random/set-seed! seed)
-  (let [root (ctx/create-execution-context)]
+  (let [root (sp/world)]
     (try
-      (binding [ec/*execution-context* root]
-        (let [meas (deref (future @(spin (aw/await
-                                          (infer/kernel-infer
-                                           (spin (sample (block/block-dist b inputs) :id :mu :init [0.0 0.0]))
-                                           (k/hmc-kernel 1500 {:step-size 0.1 :steps 8 :samples :all :burn 100})
-                                           2 {}))))
-                          300000 ::timeout)]
+      (sp/with-world root
+        (let [model #(task (sample (block/block-dist b inputs) :id :mu :init [0.0 0.0]))
+              kernel (k/hmc-kernel 1500 {:step-size 0.1 :steps 8 :samples :all :burn 100})
+              meas (sp/value (infer/kernel-infer model kernel 2 {:seed seed}) 300000 ::timeout)]
+          (when (= ::timeout meas)
+            (throw (ex-info "HMC test timed out" {:seed seed})))
           (mapv (comp m/get-value first) (m/get-particles meas))))
-      (finally (ctx/stop-context! root)))))
+      (finally
+        (sp/release-world! root)
+        (sp/await-complete root)))))
 
 (deftest hmc-on-a-raster-block-recovers-the-posterior
   (let [{:keys [ys cnt s0 s]} inputs
