@@ -2,6 +2,7 @@
   (:require [clojure.test :refer [deftest is]]
             [foerster-raster.numerical.cpu :as cpu]
             [org.replikativ.foerster.inference.numerical.plan :as plan]
+            [org.replikativ.foerster.inference.numerical :as num]
             [org.replikativ.foerster.analysis :as a]
             [org.replikativ.foerster.block :as block]
             [org.replikativ.foerster.dist :as d]
@@ -213,3 +214,30 @@
                      :bind (fn [[s v]] (when (= s shape) [v]))}))]
     (is (= [[1] [2] [3] [4]] (mapv (comp :runs provider) [[:a 1] [:a 2] [:b 3] [:a 4]])))
     (is (= [:a :b :a] @calls))))
+
+(def calibration
+  (a/model [forecast ys]
+           (let [bias (sample (d/normal (first forecast) 1.0) :id :bias)
+                 sigma (sample (d/exponential 1.0) :id :sigma)]
+             (loop [i 0]
+               (when (< i (count ys))
+                 (observe (d/normal (+ bias (nth forecast i)) sigma) (nth ys i) :id [:y i])
+                 (recur (inc i))))
+             bias)))
+
+(deftest conditional-inputs
+  (let [compiled (atom 0)
+        b (num/conditional-block #(do (swap! compiled inc) (cpu/backend %)) :cal calibration [1.0 -1.0])]
+    (doseq [v [[0.0 0.0] [1.0 -2.0] [0.0 0.0]]]
+      (let [law (block/block-dist b v)
+            x [0.25 -0.3]
+            [score grad] (block/value+grad law x)
+            slope (fn [i] (let [f #(d/logpdf law (update x i + %))]
+                            (/ (- (f 1e-5) (f -1e-5)) 2e-5)))]
+        (is (= score (d/logpdf law x)))
+        (is (every? #(< (abs %) 1e-6) (map - grad (map slope [0 1]))))
+        (is (= 2 (count (d/draw law))))
+        (is (= #{[:y 0] [:y 1]} (set (keys ((block/capability b :pointwise) (double-array x) v)))))))
+    (is (= 1 @compiled))
+    (doseq [bad [[1.0] [1.0 ##NaN] [1.0 "x"]]]
+      (is (thrown? clojure.lang.ExceptionInfo (block/value+grad (block/block-dist b bad) [0.0 0.0]))))))

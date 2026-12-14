@@ -211,3 +211,81 @@ at matched accuracy, check convergence of every coordinate or rule out
 better RMH tuning. In the companion regression with 512 observations
 and just two unknowns, the warm medians were 0.61 s for RMH and 2.16 s
 for NUTS. The distinguishing variable is how many states must be inferred.
+
+### Mixed trace and gradient benchmark
+
+Use Foerster 97137f1 or a descendant of the numerical provider experiment.
+With the same environment and runner as above, run
+
+```sh
+bash "$runner" mixed 1200 4
+```
+
+The first number is outer iterations per chain and the second is repetitions.
+Each trial uses four chains and discards the first quarter of each chain.
+The runner alternates arm order and reports both the strategy indicator
+and the mean bias across sensors, in that order. Exclude seed 42 for
+warm summaries. Timings include inference and exclude initial compilation
+and diagnostics. Allocation is JVM-wide cumulative MB during inference.
+Counters add some overhead, including an atomic increment per gradient.
+The compile counter counts calls to the backend compiler, which can each
+generate several kernels.
+
+* Switch chooses between two fixed forecasts.
+* Hierarchy adds a latent Gaussian parent for the bias and an external
+  Laplace observation of the discrete strategy. That observation is
+  outside the differentiable block and independent of the bias given
+  the strategy.
+* Agents simulates four rounds of threshold adoption by 16,384 agents
+  with deterministic heterogeneity and feedback from adoption share.
+* Two sensors uses the same simulation with two independent calibration
+  biases and two conditionally independent readings of the same values.
+
+All four cases are small Gaussian calibration problems. Each uses one
+discrete strategy and fixed site structure. No stochastic internal agent
+choices or asynchronous I/O are exercised. The exact reference enumerates
+the two strategies and integrates the Gaussian latents. For residuals r,
+prior bias variance v and n readings with unit noise, the conditional bias
+mean is sum(r)/(n + 1/v). The marginal log likelihood up to a constant
+common to both strategies is −½ times the sum of squared residuals minus
+their sum times the conditional mean, with the subtraction inside the
+parentheses. Each sensor contributes one such term.
+
+Trace RMH proposes one site per iteration. Block RMH updates every
+sensor block with adaptive random walks and proposes the strategy.
+NUTS uses one trajectory per block and one strategy proposal. The
+five-step cycle runs five trajectories before a single strategy proposal
+and retains one draw per outer cycle. The arms have different proposal
+counts and require separate checks of mixing and effective samples per
+second. The fixed-step RMH baseline does not represent optimal tuning.
+
+#### Shared CPU results
+
+JDK 25, logical CPUs 4–7, 1,200 iterations per chain, 300 discarded,
+3,600 retained draws. Medians over seeds 43–45 except for the maximum
+R-hat across both quantities and all three seeds. Timings vary with host
+load. The bridge test suite ran concurrently on other cores for part of
+this sweep. Treat ESS/s cautiously whenever R-hat exceeds 1.01.
+
+| Case | Arm | Seconds | MB | Forecasts | Gradients | Strategy ESS/s | Bias ESS/s | Max R-hat |
+|---|---|---:|---:|---:|---:|---:|---:|---:|
+| switch | rmh | 0.578 | 905 | 2396 | 0 | 1240 | 547 | 1.0152 |
+| switch | block-rmh | 0.491 | 735 | 4804 | 0 | 3805 | 922 | 1.0233 |
+| switch | nuts | 0.868 | 1076 | 4804 | 14596 | 2147 | 1408 | 1.0030 |
+| hierarchy | rmh | 0.631 | 1064 | 1610 | 0 | 567 | 329 | 1.0253 |
+| hierarchy | block-rmh | 0.580 | 1040 | 4804 | 0 | 2624 | 1485 | 1.0098 |
+| hierarchy | nuts | 0.881 | 1333 | 4804 | 21755 | 1922 | 2499 | 1.0047 |
+| agents | rmh | 0.701 | 905 | 2405 | 0 | 1503 | 479 | 1.0231 |
+| agents | block-rmh | 0.648 | 743 | 4804 | 0 | 4288 | 831 | 1.0119 |
+| agents | nuts | 0.879 | 1073 | 4804 | 15032 | 3099 | 1506 | 1.0013 |
+| agents | five | 1.881 | 3060 | 4804 | 63422 | 1479 | 1620 | 1.0009 |
+| two-sensors | rmh | 0.795 | 1310 | 1554 | 0 | 696 | 359 | 1.0205 |
+| two-sensors | block-rmh | 0.815 | 1131 | 4804 | 0 | 2873 | 515 | 1.0108 |
+| two-sensors | nuts | 1.202 | 1914 | 4804 | 29873 | 2053 | 1054 | 1.0029 |
+
+Two backend compilations prepared the two sensor layouts. No forecast
+change triggered compilation. For the one-trajectory NUTS arm, the largest
+absolute errors across these runs were 0.025 for the strategy probability
+and 0.022 for the mean bias. These checks cover two estimands per model.
+They do not establish convergence of every latent or a general speedup
+from AD alone. In particular, the kernel and proposal schedule change too.

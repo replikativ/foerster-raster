@@ -8,7 +8,7 @@
             [raster.numeric]
             [raster.sci.special]))
 
-(defn- layout [{:keys [expression columns sites]}]
+(defn- layout [{:keys [expression columns sites conditional?]}]
   (let [params (volatile! [])
         bindings (volatile! [])
         field (fn [type value]
@@ -17,11 +17,11 @@
                   id))]
     (letfn [(emit [[op x y]]
               (case op
-                :theta (let [indices (columns x)
-                             index (if (= indices (range (count sites)))
-                                     'i
-                                     (list 'raster.arrays/aget (field '(Array long) (long-array indices)) 'i))]
-                         (list 'raster.arrays/aget 'theta index))
+                (:theta :input) (let [indices (columns x)
+                                      index (if (= indices (range (count sites)))
+                                              'i
+                                              (list 'raster.arrays/aget (field '(Array long) (long-array indices)) 'i))]
+                                  (list 'raster.arrays/aget (if (= :theta op) 'theta 'forecast) index))
                 :data (let [values (columns x)]
                         (if (apply = (map #(Double/doubleToLongBits %) values))
                           (field 'Double (first values))
@@ -41,7 +41,9 @@
                       (emit x) (emit y))))]
       (let [term (emit expression)
             params @params
-            signature (into '[theta :- (Array double) initial :- Double cnt :- Long]
+            signature (into (cond-> '[theta :- (Array double) initial :- Double]
+                              conditional? (into '[forecast :- (Array double)])
+                              true (into '[cnt :- Long]))
                             (mapcat (fn [[sym type]] [sym :- type]) params))]
         {:form (list 'raster.core/deftm 'kernel signature :- 'Double
                      (list 'loop '[i 0 s initial]
@@ -49,6 +51,7 @@
                                  (list 'let (into @bindings ['term term])
                                        '(recur (inc i) (raster.numeric/+ s term)))
                                  's)))
+         :conditional? conditional?
          :args (into [(count sites)] (map last params))}))))
 
 (defn- build-kernel [form]
@@ -74,9 +77,11 @@
                       (distinct (map :form layouts)))
         bind-layouts (fn [layouts]
                        (when (every? #(contains? kernels (:form %)) layouts)
-                         (mapv (fn [{:keys [form args]}]
+                         (mapv (fn [{:keys [form args conditional?]}]
                                  (let [kernel (kernels form)]
-                                   (fn [theta initial] (apply kernel theta initial args))))
+                                   (if conditional?
+                                     (fn [theta initial forecast] (apply kernel theta initial forecast args))
+                                     (fn [theta initial] (apply kernel theta initial args)))))
                                layouts)))]
     {:runs (bind-layouts layouts)
      :kernel-count (count kernels)
