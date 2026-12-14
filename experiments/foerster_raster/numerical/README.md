@@ -19,8 +19,11 @@ trace from sampled vectors. See ladder.clj for the explicit NUTS wrapper.
 
 * plan.clj explores a future Foerster interface. It takes the existing
   automatic instance graph, requires static eligibility, then lowers a
-  small vocabulary of scalar operations on doubles, normal laws and
-  additive factors. A template describes the derivative calculation.
+  small vocabulary of scalar operations on doubles and additive factors.
+  laws.clj separates observation support from latent parameterization.
+  Normal supports both. Binomial-logit, Bernoulli-logit, Poisson and
+  exponential currently support observations only. The count and support
+  checks require fixed data, and the logit rules use Raster softplus. A template describes the derivative calculation.
   Input columns hold data and coordinate indices. Model names, parameter
   names and benchmark sizes play no role.
 * A coordinate is active only if every incident factor is supported,
@@ -65,7 +68,7 @@ bash "$runner" target/numerical/cases.json
 
 Set RASTER to an absolute checkout path if needed. The runner prints the
 input digest and small-case eligibility. For complete plans it compares
-each derivative at one nonzero vector with a central difference of the
+each derivative at one nonzero vector with a five-point central difference of the
 Foerster score, then repeats on larger datasets using the small kernels.
 The score equality check tests consistency of the two block entry points.
 Both use the same scorer. Finally it alternates generated and handwritten
@@ -78,12 +81,23 @@ seeded trajectories can diverge.
 ## Local observations
 
 Fixture SHA-256 `a060e7d52040a9a64ab5a2c9822f8162b8e96e6f2e4cb565bf4d3ad1185b02a2`.
-The four complete families were decay, radon, tracking and volatility.
-All twelve gradient checks passed with maximum absolute error 5.01e-8
-or less. Counts, golf and survival lacked law lowerings. Outliers,
+The five complete families were decay, golf, radon, tracking and volatility.
+All fifteen gradient checks passed with maximum absolute error 1.76e-7
+or less. The large golf slope is about -16821. A separate comparison
+with the analytic logistic regression gradient agreed within 1e-9.
+Counts and survival require nested law lowerings. Outliers,
 pulse and regime failed static continuous eligibility. Raster reported
 Object-typed helper parameters during closure hoisting despite compiled
-reverse AD. This warrants investigation before integration.
+reverse AD. The generated loop bounds and scalar seed lost primitive
+carriers after explicit casts. The extracted gradient array can be nil.
+A local probe specializing the casts and their maximum removed three
+warnings but increased allocation on the Radon likelihood kernel.
+Another probe made the same purity proof available for Math/log and
+java.lang.Math/log. The additive reverse pass could then recompute
+terms instead of allocating a closure tape. Allocation fell from about
+336 to 134 kB per kernel invocation. The score was unchanged and the
+maximum gradient difference was 8.53e-14 from accumulation order.
+These kernel measurements exclude the Foerster scorer.
 
 On a shared host pinned to logical CPUs 4–7, warm generated Radon NUTS
 runs took 4.359, 3.673 and 3.807 seconds. The handwritten control took

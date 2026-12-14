@@ -3,7 +3,8 @@
   A factor contributes to every latent coordinate it reads, including
   its own value at a sample site. All incident factors must be covered
   before we offer a derivative for that coordinate."
-  (:require [org.replikativ.foerster.analysis :as a]
+  (:require [foerster-raster.numerical.laws :as laws]
+            [org.replikativ.foerster.analysis :as a]
             [org.replikativ.foerster.inference.compiled :as c]))
 
 (defrecord ^:private Latent [site])
@@ -37,25 +38,19 @@
 
     :else (decline :non-scalar {})))
 
-(defn- normal-score [value [mu sigma :as args]]
-  (when-not (= 2 (count args)) (decline :arity {}))
-  ;; Normalization constants belong to the authoritative Foerster
-  ;; score. The numerical program only supplies its active derivative.
-  [:sub [:mul [:literal -0.5] [:square [:div [:sub value mu] sigma]]]
-   [:log sigma]])
-
-(def ^:private laws {'normal normal-score})
-
 (defn- factor [index [id {:keys [address kind observed dist reads]}]]
   (let [dependencies (cond-> reads (= kind :latent) (conj id))
         base {:site id :address address :dependencies dependencies}]
     (try
       (let [score (if (= :factor kind)
                     (scalar index (:expr (first (:args dist))))
-                    (if-let [rule (laws (:ctor dist))]
-                      (rule (scalar index (if (= kind :latent) (->Latent id) (:value observed)))
-                            (mapv #(scalar index (:expr %)) (:args dist)))
-                      (decline :law {:ctor (:ctor dist)})))]
+                    (let [capability (laws/capabilities (:ctor dist))
+                          rule (get capability kind)]
+                      (when-not rule (decline :law {:ctor (:ctor dist)}))
+                      (when-not (= (:arity capability) (count (:args dist))) (decline :arity {}))
+                      (or (rule (scalar index (if (= kind :latent) (->Latent id) (:value observed)))
+                                (mapv #(scalar index (:expr %)) (:args dist)))
+                          (decline :domain {:ctor (:ctor dist)}))))]
         (assoc base :score score))
       (catch clojure.lang.ExceptionInfo e
         (if (= ::unsupported (:type (ex-data e)))

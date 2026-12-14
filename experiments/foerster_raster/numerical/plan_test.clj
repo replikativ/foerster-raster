@@ -74,3 +74,30 @@
     (is (= :declined (:status (cpu/prepare opaque))))
     (is (= :declined (:status (cpu/prepare (a/application m (fn [_] (opaque)))))))
     (is (zero? @calls))))
+
+(deftest logit-tails
+  (let [m (a/model [k]
+                   (let [x (sample (d/normal 0.0 1.0) :id :x)]
+                     (observe (d/binomial-logit 3 x) k :id :y)
+                     (observe (d/bernoulli-logit x) 1 :id :z)
+                     x))
+        p (cpu/prepare (a/application m 2))]
+    (is (= [-1001.0] (second (evaluate p [1000.0] nil))))
+    (is (= [1003.0] (second (evaluate p [-1000.0] nil))))
+    (is (= :declined (:status (plan/inspect (a/application m 4)))))))
+
+(deftest shared-rate
+  (let [m (a/model [k y]
+                   (let [x (sample (d/normal 0.0 1.0) :id :x)
+                         rate (Math/exp x)]
+                     (observe (d/poisson rate) k :id :k)
+                     (observe (d/exponential rate) y :id :y)
+                     x))
+        p (cpu/prepare (a/application m 4 2.0))]
+    (is (= [2.0] (second (evaluate p [0.0] nil))))
+    (is (= :declined (:status (plan/inspect (a/application m 1.5 2.0)))))
+    (is (= :declined (:status (plan/inspect (a/application m 4 -1.0)))))))
+
+(deftest positive-latent-needs-a-parameterization
+  (let [m (a/model [] (sample (d/exponential 1.0) :id :x))]
+    (is (= :declined (:status (plan/inspect (a/application m)))))))

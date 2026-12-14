@@ -8,7 +8,8 @@
             [raster.ad.reverse :as rev]
             [raster.arrays]
             [raster.core]
-            [raster.numeric]))
+            [raster.numeric]
+            [raster.sci.special]))
 
 (defn- layout [{:keys [expression columns sites]}]
   (let [params (volatile! [])
@@ -33,6 +34,7 @@
                               z (symbol (str "z" (count @bindings)))]
                           (vswap! bindings into [z value])
                           (list 'raster.numeric/* z z))
+                :softplus (list 'raster.sci.special/log1pexp (emit x))
                 :exp (list 'Math/exp (emit x))
                 :log (list 'Math/log (emit x))
                 :neg (list 'raster.numeric/- (emit x))

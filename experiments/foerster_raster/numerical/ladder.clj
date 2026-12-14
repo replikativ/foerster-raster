@@ -23,14 +23,20 @@
         vg (block/capability b :value+grad)
         x (double-array (map #(* 0.1 (Math/sin %)) (range dim)))
         [v dx] (vg x nil)
-        err (fn [i] (let [u (aclone x) l (aclone x) h 1e-5]
-                      (aset u i (+ (aget x i) h))
-                      (aset l i (- (aget x i) h))
-                      (abs (- (aget ^doubles dx i) (/ (- (score u nil) (score l nil)) (* 2 h))))))
+        ;; Five-point stencil keeps truncation error small for steep logits.
+        err (fn [i]
+              (let [h 1e-4
+                    f (fn [step]
+                        (let [u (aclone x)]
+                          (aset u i (+ (aget x i) (* step h)))
+                          (score u nil)))
+                    slope (/ (- (* 8.0 (- (f 1) (f -1))) (- (f 2) (f -2))) (* 12.0 h))]
+                (abs (- (aget ^doubles dx i) slope))))
         ge (apply max (map err (range dim)))]
     (prn model size :dimension dim :value v :gradient-error ge)
     (assert (= v (score x nil)))
     (assert (< ge 1e-5))))
+
 (defn verify [cases model]
   (let [prepared (cpu/prepare (app cases model "small"))]
     (prn :kernels model (:kernel-count prepared))
@@ -62,6 +68,8 @@
       (doseq [model (sort (keys comparison.ladder/models))]
         (let [p (plan/inspect (app cases model "small"))]
           (prn model (:status p) (distinct (map #(or (:reason %) (get-in % [:refusal :reason])) (:refusals p))))
+          (when (#{"decay" "golf" "radon" "tracking" "volatility"} model)
+            (assert (= :complete (:status p)) model))
           (when (= :complete (:status p)) (verify cases model))))
       (compare-nuts cases))
     (finally (shutdown-agents))))
