@@ -4,9 +4,7 @@ set -eu
 bridge=$(cd "$(dirname "$0")/../../.." && pwd)
 cd "${FOERSTER:-$bridge/../foerster}"
 raster=${RASTER:-$bridge/../raster}
-extra=""
-if [[ ${1:-} == paths && ${4:-} == offers ]]; then extra=' "experiments"'; fi
-deps="{:paths [\"src\" \"test\" \"$bridge/src\" \"$bridge/experiments\"$extra]
+deps="{:paths [\"src\" \"test\" \"$bridge/src\" \"$bridge/experiments\"]
        :deps {org.replikativ/raster {:local/root \"$raster\"}}}"
 ladder=experiments/comparison/ladder
 opts=(-J-Xmx3g -J-XX:ActiveProcessorCount=4 -J-Xss8m -J--enable-native-access=ALL-UNNAMED
@@ -14,9 +12,6 @@ opts=(-J-Xmx3g -J-XX:ActiveProcessorCount=4 -J-Xss8m -J--enable-native-access=AL
       -Sdeps "$deps" -M:changepoint-bench)
 if [[ ${1:-} == paths ]]; then
   shift
-  if [[ ${3:-} == offers ]]; then
-    exec clojure "${opts[@]}" -e "(require 'org.replikativ.foerster.choice-compiler) (org.replikativ.foerster.choice-compiler/install!)" -m foerster-raster.numerical.paths "$@"
-  fi
   exec clojure "${opts[@]}" -m foerster-raster.numerical.paths "$@"
 fi
 if [[ ${1:-} == simulators ]]; then

@@ -183,8 +183,18 @@
              x)))
 
 (deftest grouping-must-not-change-the-joint
-  (doseq [model [interleaved constant-observation mixed]]
+  (doseq [model [constant-observation mixed]]
     (is (= :reference (:score-mode (plan/inspect (a/application model)))))))
+
+(deftest interleaved-runs-preserve-order-and-reuse-kernels
+  (let [p (cpu/prepare (a/application interleaved))
+        score (block/capability (:block p) :log-density)]
+    (is (= :fused (:score-mode p)))
+    (is (= 3 (:kernel-count p)))
+    (doseq [x [-3.25 -0.1 0.0 0.31 1.0 2.25 10000.0]]
+      (let [[joint [gradient]] (evaluate p [x] nil)]
+        (is (= (score (double-array [x]) nil) joint))
+        (is (< (Math/abs (- gradient (- 3.0 x (* 2.0 x x x)))) 1e-8))))))
 
 (deftest exact-rules-compose-with-validation
   (let [model (a/model []

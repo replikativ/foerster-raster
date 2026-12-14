@@ -76,8 +76,13 @@ Using cpu/backend directly compiles on every call.
   a constructor or scorer also forces reference scoring. Gradient rules
   still assume the original mathematics.
 * Other plans use :reference. This includes partial plans from cpu/prepare, omitted sites,
-  interleaved templates that would change the sum order, dynamic normal
-  scales and laws that omit constants. They retain compiled derivatives.
+  dynamic normal scales and laws that omit constants. They retain compiled
+  derivatives. For exact scores Foerster splits interleaved expressions
+  into contiguous runs and Raster reuses matching kernel forms. Each run
+  returns a dense gradient. To bound that cost, more than twice as many
+  runs as distinct expressions triggers grouped derivatives and reference
+  scoring (`:score-fallback :fragmented`). This scheduling limit is a
+  heuristic. The numerical runs never encompass a simulator effect.
 
 This is a feasibility probe. It assumes stable model definitions and
 immutable inputs across analysis and execution. No automatic extraction across changing site layouts,
@@ -532,9 +537,8 @@ PyMC and Foerster joint agent rates is below the observed timing variation.
 
 Use the experimental Foerster checkout with `numerical/window-refresh`.
 The first command compares three simulator moves. The second is a paired
-experiment on the Spindel 0.2.214 experimental effect preparer. Run it in
-a separate JVM because it registers preparers and temporarily changes the
-replay call for all threads.
+experiment using the Spindel 0.2.214 effect preparer. Foerster registers
+the preparer alongside the probabilistic effects when loading the namespace.
 
 ```sh
 bash experiments/foerster_raster/numerical/run.sh paths 2400 2
@@ -555,13 +559,12 @@ the forward pass. Independent Gauss–Hermite integration of a two-state
 forward filter (320 nodes) agreed to 10 decimal places. The exact posterior
 means are 11.11188878 active dates and 0.07370623 bias.
 
-The offer experiment uses the same prepared model in both arms. It turns
-inline dispatch off in the control and requests Foerster's guarded Normal
-observation handler in both MH replay and NUTS write-back in the other arm.
-It requires successful inline decisions and identical seeded forecasts and
-biases, and alternates which arm goes first. Compilation, registration and
-the comparison instrumentation are experimental. No global preparer is
-installed by the numerical provider.
+Both arms compile the same model. The control requests ordinary world
+replay with Foerster's internal `::trace/replay?` option. The window arm
+uses the default MH and projected NUTS replay. The experiment alternates
+arm order and checks identical retained forecasts and biases. Foerster's
+tests separately verify that the handler accepts eligible observations.
+The benchmark changes no global dispatch or Vars.
 
 ### Allocation and replay checks
 
@@ -582,14 +585,13 @@ In separate JFR runs the approximate share attributed to proposal checks
 fell to around 5% on both models. Resolution still happens per policy.
 Spindel remained the largest allocation source.
 
-On the long path, the paired observation experiment successfully handled
-73,583 and 72,407 observations inline, including replayed proposals.
-The two controls allocated 3.07 and 3.01 GB. The paired inline runs
-allocated 1.65 and 1.53 GB. Both pairs retained identical forecasts and
-biases, with pointwise scores checked against the observations. These
-short runs test execution equivalence only. They do not establish
-convergence or safety for arbitrary effect handlers. The tested runtime
-is the published Spindel 0.2.214 dependency.
+On the long path with automatic preparation, seeds 42 and 43 allocated
+1.65 and 1.52 GB cumulatively against 3.04 and 3.00 GB for ordinary replay
+(400 iterations, four chains, 100 burn-in per chain, OpenJDK 25). Both
+pairs retained identical forecasts and biases. Every pointwise score was
+checked against its observation. Wall time varied with run order. The
+control forces ordinary replay, so this measures the whole replay path.
+These short chains did not converge and serve only as execution checks.
 
 ### Guided path experiment
 
