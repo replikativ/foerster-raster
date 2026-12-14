@@ -69,8 +69,10 @@
                                 (constructor (first args)))
               law (lower-law index node)
               rule (get law kind)]
-          (when-not rule (decline :law {:ctor ctor}))
+          (when-not (and rule (or (not= kind :latent) (:support law)))
+            (decline :law {:ctor ctor}))
           (assoc base
+                 :support (:support law)
                  :score-law (when (and (:standard? law) (:exact-score? law)
                                        ((:exact-score? law) (:args law))) ctor)
                  :score (or (rule (scalar index (if (= kind :latent) (->Latent id) (:value observed)))
@@ -104,6 +106,7 @@
         refused (filterv :refusal factors)
         blocked (into #{} (mapcat :dependencies) refused)
         eligible (filterv #(not (blocked %)) latent-ids)
+        supports (into {} (map (juxt :site :support)) factors)
         eligible-set (set eligible)
         rows (for [{:keys [site score dependencies]} factors
                    :when (some eligible-set dependencies)
@@ -116,6 +119,7 @@
                    :else :partial)
      :addresses (mapv #(get-in graph [:sites % :address]) latent-ids)
      :coordinates (mapv index eligible)
+     :supports (mapv supports eligible)
      :refusals refused
      ;; Even a constant or frozen site omitted from the gradient matters
      ;; for a joint. Never silently switch to a regrouped sum.

@@ -24,7 +24,7 @@
     [:sub [:mul k [:log rate]] rate]))
 
 (defn- exponential [[op x :as value] [rate]]
-  (when (and (= :data op) (<= 0.0 x))
+  (when (or (= :theta op) (and (= :data op) (<= 0.0 x)))
     [:sub [:log rate] [:mul rate value]]))
 
 (defn- zero-inflated [[op x :as value] [[p-op p] base]]
@@ -51,7 +51,7 @@
 
 ;; A likelihood rule alone never authorizes a latent parameterization.
 (def capabilities
-  {'normal {:params [:scalar :scalar] :observed normal :latent normal
+  {'normal {:params [:scalar :scalar] :observed normal :latent normal :support :real
             :standard? (unchanged #'dist/normal)
             :exact-score? (fn [[_ [op sigma]]] (and (= op :data) (pos? sigma)))}
    'binomial-logit {:params [:scalar :scalar] :observed binomial-logit
@@ -59,6 +59,6 @@
    'bernoulli-logit {:params [:scalar] :observed (fn [k [eta]] (binomial-logit k [[:data 1.0] eta]))
                      :log-mass-zero (fn [[eta]] [:neg [:softplus eta]])}
    'poisson {:params [:scalar] :observed poisson :log-mass-zero (fn [[rate]] [:neg rate])}
-   'exponential {:params [:scalar] :observed exponential
+   'exponential {:params [:scalar] :observed exponential :latent exponential :support :positive
                  :standard? (unchanged #'dist/exponential) :exact-score? (constantly true)}
    'zero-inflated {:params [:scalar :law] :observed zero-inflated}})

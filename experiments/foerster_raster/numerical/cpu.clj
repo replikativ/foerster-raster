@@ -76,6 +76,17 @@
     (throw (ex-info "Wrong latent vector shape" {:expected n})))
   x)
 
+(defn- description [{:keys [addresses coordinates supports]}]
+  ;; Kernels operate on natural values. Foerster owns the transforms,
+  ;; log-Jacobian and gradient pullback, including on a partial block.
+  (let [base {:block/id :numerical :block/target :complete-conditional}]
+    (if (every? #{:real} supports)
+      (assoc base :block/latents [{:name :theta :shape [(count coordinates)] :support :real}])
+      (assoc base :block/coordinates :constrained
+             :block/latents (mapv (fn [i support]
+                                    {:name (addresses i) :shape [] :support support})
+                                  coordinates supports)))))
+
 (defn- materialize [application {:keys [coordinates addresses status score-mode] :as p} layouts kernels]
   (let [[model args] (a/application-parts application)
         {:keys [log-density] actual :addresses} (apply c/compile-density model args)
@@ -110,9 +121,7 @@
                [(or reference (if (Double/isFinite joint) joint (log-density full))) dx]))]
     (assoc (dissoc p :batches)
            :active-addresses (mapv addresses coordinates)
-           :block (block/block {:block/id :numerical
-                                :block/latents [{:name :theta :shape [k] :support :real}]
-                                :block/target :complete-conditional}
+           :block (block/block (description p)
                                {:log-density (fn [x fixed] (log-density (expand x fixed)))
                                 :value+grad vg}))))
 

@@ -21,8 +21,8 @@ trace from sampled vectors. See ladder.clj for the explicit NUTS wrapper.
   automatic instance graph, requires static eligibility, then lowers a
   small vocabulary of scalar operations on doubles and additive factors.
   laws.clj separates observation support from latent parameterization.
-  Normal supports both. Binomial-logit, Bernoulli-logit, Poisson and
-  exponential currently support observations only. The count and support
+  Normal and exponential support both. Binomial-logit, Bernoulli-logit
+  and Poisson currently support observations only. The count and support
   checks require fixed data, and the logit rules use Raster softplus.
   A template describes the derivative calculation.
   Input columns hold data and coordinate indices. Model names, parameter
@@ -37,10 +37,16 @@ trace from sampled vectors. See ladder.clj for the explicit NUTS wrapper.
   laws and variable weights decline when the needed rule is missing.
 * A coordinate is active only if every incident factor is supported,
   including its own prior. In a partial plan the caller supplies a full
-  fixed double array in :addresses order. The block overlays the active
+  fixed double array of natural values in :addresses order. The block overlays the active
   values in :active-addresses order on a copy. Its score includes the
   frozen factors. Sampling only this block would leave the other
   coordinates unchanged. A full sampler needs a complementary transition.
+* The active supports come from the latent rules. For a positive rate
+  the block API maps the sampler coordinate through exp, adds the log
+  Jacobian, and applies the gradient chain rule. Raster evaluates the
+  density in natural coordinates. Use `block/constrain` on a retained
+  vector before interpreting it as model parameters. A partial block
+  transforms only the active coordinates.
 * cpu.clj emits a flat loop per template. Only compiler-owned forms and
   names enter eval. Raster supplies the reverse pass. The generated
   named function lives in a temporary namespace for compilation. The
@@ -53,7 +59,7 @@ trace from sampled vectors. See ladder.clj for the explicit NUTS wrapper.
   batches cover every site in execution order. The next kernel starts
   with the previous joint value. This preserves sequential rounding.
   The current exact rules cover normals with fixed positive scales and
-  exponential observations. Invalid means or rates force a nonfinite
+  exponential laws. Invalid means or rates force a nonfinite
   score, which sends evaluation to Foerster for validation. Replacing
   a constructor or scorer also forces reference scoring. Gradient rules
   still assume the original mathematics.
@@ -88,6 +94,9 @@ each derivative at one nonzero vector with a five-point central difference of th
 Foerster score, then repeats on larger datasets using the small kernels.
 The score equality check tests consistency of the two block entry points.
 For fused plans the scalar comes from independent implementations.
+The waiting-time test draws a positive rate with an exponential prior
+and two exponential observations. It checks the natural-scale mean
+and standard deviation against the Gamma(3, rate=4) posterior.
 Finally the large Radon benchmark compares the handwritten block, the
 fused block and a control that recomputes the reference score for every
 gradient call. It checks the score bits at each control call and compares
@@ -117,6 +126,30 @@ terms instead of allocating a closure tape. Allocation fell from about
 336 to 134 kB per kernel invocation. The score was unchanged and the
 maximum gradient difference was 8.53e-14 from accumulation order.
 These kernel measurements exclude the Foerster scorer.
+
+### Fused scoring on the merged libraries
+
+Radon and decay used fused scores at all three sizes. Counts, golf,
+tracking and volatility retained reference scores with compiled gradients.
+The waiting-time posterior had mean 0.735, standard deviation 0.421
+and R-hat 1.0014. Its analytic mean is 0.75 and standard deviation 0.433.
+
+On logical CPUs 4–7, large Radon took the following seconds per run.
+
+| Arm | Seed 42 | Seed 43 | Seed 44 | Median |
+|---|---:|---:|---:|---:|
+| Recompute reference value | 5.654 | 5.279 | 4.393 | 5.279 |
+| Fused | 1.877 | 1.299 | 1.319 | 1.319 |
+| Handwritten | 1.145 | 1.256 | 0.897 | 1.145 |
+
+Including warm-up seed 41, the generated arms agreed on all 12,000
+retained 86-dimensional draws. The reference arm also checks score
+equality during sampling, so its time includes the assertion cost.
+These are shared-host timings. A second JVM was testing on other cores
+during part of the run. Treat the small gap to handwritten code as an
+estimate. No speedup is implied for plans that use reference scores.
+
+### Historical baseline before fusion and Raster #1576
 
 On a shared host pinned to logical CPUs 4–7, warm generated Radon NUTS
 runs took 4.359, 3.673 and 3.807 seconds. The handwritten control took

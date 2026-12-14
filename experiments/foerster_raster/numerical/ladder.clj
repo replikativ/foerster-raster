@@ -3,7 +3,8 @@
             [foerster-raster.numerical.plan :as plan]
             [org.replikativ.foerster.analysis :as a]
             [org.replikativ.foerster.block :as block]
-            [org.replikativ.foerster.effects :refer [sample]]
+            [org.replikativ.foerster.dist :as d]
+            [org.replikativ.foerster.effects :refer [observe sample]]
             [org.replikativ.spindel.core :refer [task]]
             [org.replikativ.foerster.core :as infer]
             [org.replikativ.foerster.diagnostics :as diag]
@@ -85,6 +86,25 @@
                               [arm chains])))]
         (assert (= (:reference runs) (:fused runs)))))))
 
+(def waiting-times
+  (a/model []
+           (let [rate (sample (d/exponential 2.0) :id :rate)]
+             (observe (d/exponential rate) 0.5 :id :short)
+             (observe (d/exponential rate) 1.5 :id :long)
+             rate)))
+
+(defn check-positive []
+  ;; Exponential prior and two waiting times give Gamma(shape=3, rate=4).
+  (let [{:keys [block score-mode]} (cpu/prepare (a/application waiting-times))
+        model (block-model block)
+        p (harness/run-infer 71 #(infer/infer model {:method :nuts :iterations 1500 :burn 500 :chains 4 :seed 71}))
+        {:keys [mean sd rhat] :as summary} (diag/summary p #(first (block/constrain block %)))]
+    (prn :waiting-times score-mode (select-keys summary [:mean :sd :rhat :ess-bulk]))
+    (assert (= :fused score-mode))
+    (assert (< (abs (- mean 0.75)) 0.06))
+    (assert (< (abs (- sd (/ (Math/sqrt 3.0) 4.0))) 0.06))
+    (assert (< rhat 1.05))))
+
 (defn -main [path]
   (try
     (let [cases (comparison.ladder-inputs/read-cases path)]
@@ -95,5 +115,6 @@
           (when (#{"counts" "decay" "golf" "radon" "tracking" "volatility"} model)
             (assert (= :complete (:status p)) model))
           (when (= :complete (:status p)) (verify cases model))))
+      (check-positive)
       (compare-nuts cases))
     (finally (shutdown-agents))))

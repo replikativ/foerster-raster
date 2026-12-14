@@ -98,9 +98,36 @@
     (is (= :declined (:status (plan/inspect (a/application m 1.5 2.0)))))
     (is (= :declined (:status (plan/inspect (a/application m 4 -1.0)))))))
 
-(deftest positive-latent-needs-a-parameterization
-  (let [m (a/model [] (sample (d/exponential 1.0) :id :x))]
-    (is (= :declined (:status (plan/inspect (a/application m)))))))
+(deftest constrained-coordinate-composes-with-a-real-coordinate
+  (let [m (a/model []
+                   (let [x (sample (d/normal 0.0 1.0) :id :x)
+                         wait (sample (d/exponential (Math/exp x)) :id :wait)]
+                     (observe (d/normal wait 1.0) 3.0 :id :y)
+                     wait))
+        p (cpu/prepare (a/application m))
+        theta [0.0 (Math/log 2.0)]
+        [v g] (evaluate p theta nil)]
+    (is (= [:real :positive] (:supports p)))
+    (is (= :fused (:score-mode p)))
+    (is (= [0.0 2.0] (block/constrain (:block p) theta)))
+    (is (= [-1.0 1.0] g))
+    (is (= v (+ (d/logpdf (d/normal 0.0 1.0) 0.0)
+                (d/logpdf (d/exponential 1.0) 2.0)
+                (d/logpdf (d/normal 2.0 1.0) 3.0)
+                (Math/log 2.0))))))
+
+(deftest conditional-positive-coordinate
+  (let [m (a/model []
+                   (let [x (sample (d/normal 0.0 1.0) :id :x)
+                         wait (sample (d/exponential (Math/exp x)) :id :wait)]
+                     (observe (d/laplace x 1.0) 0.0 :id :opaque)
+                     wait))
+        p (cpu/prepare (a/application m))
+        fixed (double-array [(Math/log 2.0) 99.0])]
+    (is (= [:wait] (:active-addresses p)))
+    (is (= :reference (:score-mode p)))
+    (is (= [-3.0] (second (evaluate p [(Math/log 2.0)] fixed))))
+    (is (= 99.0 (aget fixed 1)))))
 
 (deftest zero-inflation-uses-exact-base-mass
   (let [m (a/model [p]
