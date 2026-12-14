@@ -1,0 +1,19 @@
+#!/usr/bin/env bash
+# Use local checkouts without changing the bridge's published dependencies.
+set -eu
+bridge=$(cd "$(dirname "$0")/../../.." && pwd)
+cd "${FOERSTER:-$bridge/../foerster}"
+raster=${RASTER:-$bridge/../raster}
+deps="{:paths [\"src\" \"test\" \"$bridge/src\" \"$bridge/experiments\"]
+       :deps {org.replikativ/raster {:local/root \"$raster\"}}}"
+ladder=experiments/comparison/ladder
+opts=(-J-Xmx3g -J-XX:ActiveProcessorCount=4 -J-Xss8m -J--enable-native-access=ALL-UNNAMED
+      -J--add-modules=jdk.incubator.vector -J-XX:ReservedCodeCacheSize=512m
+      -Sdeps "$deps" -M:changepoint-bench)
+if [[ ${1:-test} == test ]]; then
+  exec clojure "${opts[@]}" -e "(require 'foerster-raster.numerical.plan-test)
+    (let [s (clojure.test/run-tests 'foerster-raster.numerical.plan-test)]
+      (shutdown-agents) (System/exit (if (clojure.test/successful? s) 0 1)))"
+fi
+exec clojure "${opts[@]}" -i "$ladder/foerster.clj" -i "$ladder/raster.clj" \
+  -m foerster-raster.numerical.ladder "$1"

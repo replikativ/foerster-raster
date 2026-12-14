@@ -1,0 +1,76 @@
+(ns foerster-raster.numerical.plan-test
+  (:require [clojure.test :refer [deftest is]]
+            [foerster-raster.numerical.cpu :as cpu]
+            [foerster-raster.numerical.plan :as plan]
+            [org.replikativ.foerster.analysis :as a]
+            [org.replikativ.foerster.block :as block]
+            [org.replikativ.foerster.dist :as d]
+            [org.replikativ.foerster.effects :refer [sample observe factor]]))
+
+(defn- evaluate [p x fixed]
+  (let [[score grad] ((block/capability (:block p) :value+grad) (double-array x) fixed)]
+    [score (vec grad)]))
+
+(def regression
+  (a/model [ys]
+           (let [x (sample (d/normal 0.0 1.0) :id :x)]
+             (loop [i 0]
+               (when (< i (count ys))
+                 (observe (d/normal (+ x x) 1.0) (nth ys i) :id [:y i])
+                 (recur (inc i))))
+             x)))
+
+(deftest rebind-data
+  (let [p (cpu/prepare (a/application regression [1.0 2.0]))
+        q ((:bind p) (a/application regression [2.0 3.0 4.0]))]
+    (is (= :complete (:status q)))
+    (is (= [11.5] (second (evaluate q [0.5] nil))))
+    (is (= [1.5] (second (evaluate p [0.5] nil))))
+    (is (= :new-layout (-> ((:bind p) (a/application regression [1.0 1.0]))
+                           :refusals first :reason)))
+    (is (thrown? clojure.lang.ExceptionInfo (evaluate p [] nil)))))
+
+(def mixed
+  (a/model []
+           (let [a (sample (d/normal 0.0 1.0) :id :a)
+                 b (sample (d/normal a 2.0) :id :b)]
+             (observe (d/laplace a 1.0) 0.0 :id :unsupported)
+             (observe (d/normal b 1.0) 2.0 :id :ok)
+             b)))
+
+(deftest conditional-gradient
+  (let [p (cpu/prepare (a/application mixed))
+        fixed (double-array [3.0 9.0])]
+    (is (= :partial (:status p)))
+    (is (= [:b] (:active-addresses p)))
+    (is (= [1.5] (second (evaluate p [1.0] fixed))))
+    (is (= [3.0 9.0] (vec fixed)))
+    (is (thrown? clojure.lang.ExceptionInfo (evaluate p [1.0] nil)))))
+
+(deftest validate-before-ad
+  (let [m (a/model []
+                   (let [s (sample (d/normal 0.0 1.0) :id :s)]
+                     (observe (d/normal 0.0 s) 1.0 :id :y)
+                     s))
+        p (cpu/prepare (a/application m))]
+    (is (= ::d/invalid-parameters
+           (try (evaluate p [-1.0] nil)
+                (catch clojure.lang.ExceptionInfo e (:type (ex-data e))))))))
+
+(deftest factor-derivative
+  (let [m (a/model []
+                   (let [x (sample (d/normal 0.0 1.0) :id :x)]
+                     (factor (* x x))
+                     x))]
+    (is (= [2.0] (second (evaluate (cpu/prepare (a/application m)) [2.0] nil))))))
+
+(deftest refuse-without-running
+  (let [calls (atom 0)
+        opaque #(swap! calls inc)
+        m (a/model [f]
+                   (let [x (sample (d/normal 0.0 1.0) :id :x)]
+                     (observe (d/normal (f x) 1.0) 0.0 :id :y)
+                     x))]
+    (is (= :declined (:status (cpu/prepare opaque))))
+    (is (= :declined (:status (cpu/prepare (a/application m (fn [_] (opaque)))))))
+    (is (zero? @calls))))

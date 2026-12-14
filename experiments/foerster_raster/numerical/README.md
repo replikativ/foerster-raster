@@ -1,0 +1,96 @@
+# From a Foerster application to a conditional gradient
+
+Local CPU experiment with Foerster 33ec849 and Raster cc83c092. The bridge
+library and its published dependencies are unchanged. Use JDK 25.
+
+```clojure
+(def app (a/application model observations))
+(plan/inspect app) ; eligibility, addresses, factor refusals and batches
+(def prepared (cpu/prepare app))
+(when (= :complete (:status prepared))
+  ((block/capability (:block prepared) :value+grad) theta nil))
+```
+
+The model is an ordinary analysis/model. The caller explicitly requests
+preparation. This does not change inference dispatch or rebuild a Foerster
+trace from sampled vectors. See ladder.clj for the explicit NUTS wrapper.
+
+## Division of responsibilities
+
+* plan.clj explores a future Foerster interface. It takes the existing
+  automatic instance graph, requires static eligibility, then lowers a
+  small vocabulary of scalar operations on doubles, normal laws and
+  additive factors. A template describes the derivative calculation.
+  Input columns hold data and coordinate indices. Model names, parameter
+  names and benchmark sizes play no role.
+* A coordinate is active only if every incident factor is supported,
+  including its own prior. In a partial plan the caller supplies a full
+  fixed double array in :addresses order. The block overlays the active
+  values in :active-addresses order on a copy. Its score includes the
+  frozen factors. Sampling only this block would leave the other
+  coordinates unchanged. A full sampler needs a complementary transition.
+* cpu.clj emits a flat loop per template. Only compiler-owned forms and
+  names enter eval. Raster supplies the reverse pass. The generated
+  named function lives in a temporary namespace for compilation. The
+  caller owns the prepared object. Its :bind function accepts a new
+  application and reuses matching kernel forms with new arguments.
+  A different layout, including a column becoming constant, can require
+  fresh preparation. Compiler errors propagate.
+* Foerster's compiled joint supplies the scalar on both entry points.
+  Raster supplies derivatives only. This keeps validation, constants and
+  score summation order intact. A fused implementation would need to
+  preserve those semantics, including invalid parameters and nonfinite
+  intermediates. Do not use a regrouped derivative objective as the score.
+
+This is a feasibility probe. It assumes stable model definitions and
+immutable inputs across analysis and execution. No dynamic traces,
+discrete choices, GPU code, automatic fallback on compiler errors or
+bounded compiler artifact lifetime have been demonstrated. A production
+interface should consume a single analyzed graph, use law-provided
+lowerings and expose a Raster compilation API for anonymous kernels.
+
+## Reproduce
+
+From the Foerster checkout containing the benchmark ladder, with sibling
+raster and foerster-raster checkouts, run
+
+```sh
+export FOERSTER="$PWD"
+runner=../foerster-raster/experiments/foerster_raster/numerical/run.sh
+bash "$runner" test
+mkdir -p target/numerical
+python3 experiments/comparison/ladder/fixtures.py target/numerical/cases.json
+bash "$runner" target/numerical/cases.json
+```
+
+Set RASTER to an absolute checkout path if needed. The runner prints the
+input digest and small-case eligibility. For complete plans it compares
+each derivative at one nonzero vector with a central difference of the
+Foerster score, then repeats on larger datasets using the small kernels.
+The score equality check tests consistency of the two block entry points.
+Both use the same scorer. Finally it alternates generated and handwritten
+Radon blocks on the large fixture. Each run uses four chains, 1,000
+iterations and 250 burn-in iterations per chain. Timings exclude setup.
+Treat repetition zero as warm-up. Diagnostics describe the floor effect.
+The handwritten block drops constants and groups terms differently, so
+seeded trajectories can diverge.
+
+## Local observations
+
+Fixture SHA-256 `a060e7d52040a9a64ab5a2c9822f8162b8e96e6f2e4cb565bf4d3ad1185b02a2`.
+The four complete families were decay, radon, tracking and volatility.
+All twelve gradient checks passed with maximum absolute error 5.01e-8
+or less. Counts, golf and survival lacked law lowerings. Outliers,
+pulse and regime failed static continuous eligibility. Raster reported
+Object-typed helper parameters during closure hoisting despite compiled
+reverse AD. This warrants investigation before integration.
+
+On a shared host pinned to logical CPUs 4–7, warm generated Radon NUTS
+runs took 4.359, 3.673 and 3.807 seconds. The handwritten control took
+0.770, 0.718 and 0.725 seconds. Both had floor R-hat below 1.001 on
+these runs. The gap persisted in a separate REPL run. A diagnostic
+REPL probe timed the generated block at the gradient check point over
+1,000 calls per repetition. Warm medians were 268 microseconds for the
+full call, 202 for the standalone density and 67 for the derivative
+path with the scorer stubbed out during binding. The stub was used only
+for cost attribution. Absolute timings depend on JVM warm-up and load.
