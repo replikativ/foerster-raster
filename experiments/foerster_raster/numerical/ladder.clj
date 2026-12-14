@@ -68,7 +68,7 @@
       (doseq [model (sort (keys comparison.ladder/models))]
         (let [p (plan/inspect (app cases model "small"))]
           (prn model (:status p) (distinct (map #(or (:reason %) (get-in % [:refusal :reason])) (:refusals p))))
-          (when (#{"decay" "golf" "radon" "tracking" "volatility"} model)
+          (when (#{"counts" "decay" "golf" "radon" "tracking" "volatility"} model)
             (assert (= :complete (:status p)) model))
           (when (= :complete (:status p)) (verify cases model))))
       (compare-nuts cases))

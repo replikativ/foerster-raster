@@ -24,10 +24,28 @@
   (when (and (= :data op) (<= 0.0 x))
     [:sub [:log rate] [:mul rate value]]))
 
+(defn- zero-inflated [[op x :as value] [[p-op p] base]]
+  ;; At zero the two masses compete. A derivative objective with an
+  ;; omitted normalizer cannot stand in for the exact log mass here.
+  (when (and (= :data p-op) (< 0.0 p 1.0) (= :data op))
+    (if (zero? x)
+      (when-let [mass (:log-mass-zero base)]
+        (when-let [z (mass (:args base))]
+          ;; log(p + (1-p)*exp(z)), omitting the fixed log(p).
+          [:softplus [:add [:data (- (Math/log1p (- p)) (Math/log p))] z]]))
+      ((:observed base) value (:args base)))))
+
+(defn- binomial-zero [[n eta]]
+  (when (count-value? n)
+    [:neg [:mul n [:softplus eta]]]))
+
 ;; A likelihood rule alone never authorizes a latent parameterization.
 (def capabilities
-  {'normal {:arity 2 :observed normal :latent normal}
-   'binomial-logit {:arity 2 :observed binomial-logit}
-   'bernoulli-logit {:arity 1 :observed (fn [k [eta]] (binomial-logit k [[:data 1.0] eta]))}
-   'poisson {:arity 1 :observed poisson}
-   'exponential {:arity 1 :observed exponential}})
+  {'normal {:params [:scalar :scalar] :observed normal :latent normal}
+   'binomial-logit {:params [:scalar :scalar] :observed binomial-logit
+                    :log-mass-zero binomial-zero}
+   'bernoulli-logit {:params [:scalar] :observed (fn [k [eta]] (binomial-logit k [[:data 1.0] eta]))
+                     :log-mass-zero (fn [[eta]] [:neg [:softplus eta]])}
+   'poisson {:params [:scalar] :observed poisson :log-mass-zero (fn [[rate]] [:neg rate])}
+   'exponential {:params [:scalar] :observed exponential}
+   'zero-inflated {:params [:scalar :law] :observed zero-inflated}})

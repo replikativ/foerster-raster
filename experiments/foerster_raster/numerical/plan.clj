@@ -38,19 +38,41 @@
 
     :else (decline :non-scalar {})))
 
+(defn- constructor [expr]
+  ;; Only the analyzer's resolved distribution constructors can supply a
+  ;; nested law. Never execute an input function or resolve a bare name.
+  (let [op (when (seq? expr) (first expr))]
+    (when-not (and (qualified-symbol? op) (= "org.replikativ.foerster.dist" (namespace op)))
+      (decline :law {}))
+    [(symbol (name op)) (rest expr)]))
+
+(defn- lower-law [index [ctor args]]
+  (let [{:keys [params] :as capability} (laws/capabilities ctor)]
+    (when-not capability (decline :law {:ctor ctor}))
+    (when-not (= (count params) (count args)) (decline :arity {:ctor ctor}))
+    (assoc capability :args
+           (mapv (fn [param arg]
+                   (case param
+                     :law (lower-law index (constructor arg))
+                     :scalar (scalar index arg)))
+                 params args))))
+
 (defn- factor [index [id {:keys [address kind observed dist reads]}]]
   (let [dependencies (cond-> reads (= kind :latent) (conj id))
         base {:site id :address address :dependencies dependencies}]
     (try
       (let [score (if (= :factor kind)
                     (scalar index (:expr (first (:args dist))))
-                    (let [capability (laws/capabilities (:ctor dist))
-                          rule (get capability kind)]
-                      (when-not rule (decline :law {:ctor (:ctor dist)}))
-                      (when-not (= (:arity capability) (count (:args dist))) (decline :arity {}))
+                    (let [args (mapv :expr (:args dist))
+                          [ctor :as node] (if-let [ctor (:ctor dist)]
+                                            [ctor args]
+                                            (constructor (first args)))
+                          law (lower-law index node)
+                          rule (get law kind)]
+                      (when-not rule (decline :law {:ctor ctor}))
                       (or (rule (scalar index (if (= kind :latent) (->Latent id) (:value observed)))
-                                (mapv #(scalar index (:expr %)) (:args dist)))
-                          (decline :domain {:ctor (:ctor dist)}))))]
+                                (:args law))
+                          (decline :domain {:ctor ctor}))))]
         (assoc base :score score))
       (catch clojure.lang.ExceptionInfo e
         (if (= ::unsupported (:type (ex-data e)))

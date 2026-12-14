@@ -101,3 +101,23 @@
 (deftest positive-latent-needs-a-parameterization
   (let [m (a/model [] (sample (d/exponential 1.0) :id :x))]
     (is (= :declined (:status (plan/inspect (a/application m)))))))
+
+(deftest zero-inflation-uses-exact-base-mass
+  (let [m (a/model [p]
+                   (let [x (sample (d/normal 0.0 1.0) :id :x)
+                         law (d/zero-inflated p (d/poisson (Math/exp x)))]
+                     (observe law 0 :id :zero)
+                     (observe law 2 :id :two)
+                     x))
+        p (cpu/prepare (a/application m 0.5))
+        expected (- 1.0 (/ 1.0 (inc (Math/exp 1.0))))]
+    (is (< (abs (- expected (first (second (evaluate p [0.0] nil))))) 1e-12))
+    (doseq [weight [0.0 1.0]]
+      (is (= :declined (:status (plan/inspect (a/application m weight))))))))
+
+(deftest zero-inflation-requires-an-explicit-mass-rule
+  (let [m (a/model []
+                   (let [x (sample (d/normal 0.0 1.0) :id :x)]
+                     (observe (d/zero-inflated 0.4 (d/normal x 1.0)) 0.0 :id :y)
+                     x))]
+    (is (= :declined (:status (plan/inspect (a/application m)))))))

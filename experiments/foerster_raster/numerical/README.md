@@ -23,9 +23,18 @@ trace from sampled vectors. See ladder.clj for the explicit NUTS wrapper.
   laws.clj separates observation support from latent parameterization.
   Normal supports both. Binomial-logit, Bernoulli-logit, Poisson and
   exponential currently support observations only. The count and support
-  checks require fixed data, and the logit rules use Raster softplus. A template describes the derivative calculation.
+  checks require fixed data, and the logit rules use Raster softplus.
+  A template describes the derivative calculation.
   Input columns hold data and coordinate indices. Model names, parameter
   names and benchmark sizes play no role.
+* For a nested constructor the argument signature distinguishes a scalar
+  from a distribution. Zero inflation accepts a fixed mixing probability
+  strictly between zero and one. At a nonzero observation it delegates
+  to the base likelihood. At zero it requires the exact log mass at zero
+  from the base law. A dropped constant inside a mixture changes the
+  component weights and therefore the gradient. Poisson and the two
+  logit count laws supply that capability. Continuous atoms, unknown
+  laws and variable weights decline when the needed rule is missing.
 * A coordinate is active only if every incident factor is supported,
   including its own prior. In a partial plan the caller supplies a full
   fixed double array in :addresses order. The block overlays the active
@@ -81,11 +90,11 @@ seeded trajectories can diverge.
 ## Local observations
 
 Fixture SHA-256 `a060e7d52040a9a64ab5a2c9822f8162b8e96e6f2e4cb565bf4d3ad1185b02a2`.
-The five complete families were decay, golf, radon, tracking and volatility.
-All fifteen gradient checks passed with maximum absolute error 1.76e-7
+The six complete families were counts, decay, golf, radon, tracking and volatility.
+All eighteen gradient checks passed with maximum absolute error 1.76e-7
 or less. The large golf slope is about -16821. A separate comparison
 with the analytic logistic regression gradient agreed within 1e-9.
-Counts and survival require nested law lowerings. Outliers,
+Survival still requires a censoring rule with tail probabilities. Outliers,
 pulse and regime failed static continuous eligibility. Raster reported
 Object-typed helper parameters during closure hoisting despite compiled
 reverse AD. The generated loop bounds and scalar seed lost primitive
