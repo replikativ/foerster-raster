@@ -1,23 +1,34 @@
 # From a Foerster application to a conditional gradient
 
-Local CPU experiment with Foerster af5073e and Raster 26e3a571. The bridge
+Local CPU experiment with the Foerster experiment/numerical-provider branch and Raster 26e3a571. The bridge
 library and its published dependencies are unchanged. Use JDK 25.
 
 ```clojure
 (def app (a/application model observations))
+(def opts {:method :nuts :numerical-backend (cpu/reusable-backend)
+           :chains 4 :iterations 1000 :burn 250})
+(infer/explain-inference app opts)
+;; Run in the usual Foerster inference context.
+(infer/infer app opts)
+
+;; Lower-level conditional interface
 (plan/inspect app) ; eligibility, addresses, factor refusals and batches
 (def prepared (cpu/prepare app))
 (when (= :complete (:status prepared))
   ((block/capability (:block prepared) :value+grad) theta nil))
 ```
 
-The model is an ordinary analysis/model. The caller explicitly requests
-preparation. This does not change inference dispatch or rebuild a Foerster
-trace from sampled vectors. See ladder.clj for the explicit NUTS wrapper.
+The model is an ordinary analysis/model. Only the explicit backend option
+changes NUTS dispatch. Foerster restores model results, natural latent
+values at their original addresses and deferred pointwise scores. Partial
+plans require an explicit complementary move and cannot run as whole-model
+NUTS. Reuse the same backend function across calls to amortize compilation.
+It retains the last set of kernels and rebinds fresh inputs on every call.
+Using cpu/backend directly compiles on every call.
 
 ## Division of responsibilities
 
-* plan.clj explores a future Foerster interface. It takes the existing
+* Foerster’s plan.clj shares the scorer’s
   automatic instance graph, requires static eligibility, then lowers a
   small vocabulary of scalar operations on doubles and additive factors.
   laws.clj separates observation support from latent parameterization.
@@ -71,8 +82,7 @@ This is a feasibility probe. It assumes stable model definitions and
 immutable inputs across analysis and execution. No dynamic traces,
 discrete choices, GPU code, automatic fallback on compiler errors or
 bounded compiler artifact lifetime have been demonstrated. A production
-interface should consume a single analyzed graph, use law-provided
-lowerings and expose a Raster compilation API for anonymous kernels.
+interface should expose a Raster compilation API for anonymous kernels.
 
 ## Reproduce
 
@@ -83,9 +93,24 @@ raster and foerster-raster checkouts, run
 export FOERSTER="$PWD"
 runner=../foerster-raster/experiments/foerster_raster/numerical/run.sh
 bash "$runner" test
+bash "$runner" coverage
+bash "$runner" scale
 mkdir -p target/numerical
 python3 experiments/comparison/ladder/fixtures.py target/numerical/cases.json
 bash "$runner" target/numerical/cases.json
+```
+
+Coverage checks the independent generalization panel, a positive scale,
+a Student-t likelihood and a partial block. Scale varies the number of
+observations and latent states separately. Each complete case reports
+the first call with setup, then three calls reusing kernels. Timing includes
+planning, sampling and restoring 3,000 particles. Diagnostics are computed
+after timing on the scalar result only. Check R-hat and error against the
+reference before interpreting ESS/s. To reproduce the random-walk arm run
+
+```sh
+clojure -Sdeps '{:paths ["src" "test"]}' -M -i experiments/comparison/clj/generalization.clj \
+  -e '(comparison.generalization/scale-panel) (shutdown-agents)'
 ```
 
 Set RASTER to an absolute checkout path if needed. The runner prints the
@@ -160,3 +185,29 @@ REPL probe timed the generated block at the gradient check point over
 full call, 202 for the standalone density and 67 for the derivative
 path with the scorer stubbed out during binding. The stub was used only
 for cost attribution. Absolute timings depend on JVM warm-up and load.
+
+### Generalization check through infer
+
+Local CPU prototype with Foerster 78c70aa. The scale sweep ran during
+development before the final extraction of the reusable backend helper
+and sharing of the static inspection entry point. Four chains of 1,000
+iterations each retained 750 draws per chain. Both arms report the last
+state of an AR(1) with coefficient 0.8, unit process and observation
+noise, initial state zero and every observation 0.2. The Kalman mean
+rounds to 0.175 at every size. RMH used a fixed step of 0.6, seeds 42–44
+and synchronous execution. NUTS used defaults and seeds 52–54.
+
+| States | RMH median s | RMH worst R-hat | NUTS median s | NUTS worst R-hat | NUTS mean range |
+|---:|---:|---:|---:|---:|---:|
+| 16 | 0.093 | 1.435 | 1.93 | 1.003 | 0.160–0.185 |
+| 128 | 0.371 | 4.272 | 9.01 | 1.001 | 0.154–0.182 |
+| 512 | 1.690 | 9.095 | 31.65 | 1.005 | 0.164–0.201 |
+
+These are three warm runs on a shared host with concurrent JVMs and
+different executor settings. At 512 states, NUTS ranged from 20 to 37
+seconds warm. Raster compilation added 14 seconds to the first call.
+This tests a fixed sampling budget. It does not establish a time ratio
+at matched accuracy, check convergence of every coordinate or rule out
+better RMH tuning. In the companion regression with 512 observations
+and just two unknowns, the warm medians were 0.61 s for RMH and 2.16 s
+for NUTS. The distinguishing variable is how many states must be inferred.

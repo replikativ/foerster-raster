@@ -1,7 +1,7 @@
 (ns foerster-raster.numerical.plan-test
   (:require [clojure.test :refer [deftest is]]
             [foerster-raster.numerical.cpu :as cpu]
-            [foerster-raster.numerical.plan :as plan]
+            [org.replikativ.foerster.inference.numerical.plan :as plan]
             [org.replikativ.foerster.analysis :as a]
             [org.replikativ.foerster.block :as block]
             [org.replikativ.foerster.dist :as d]
@@ -203,3 +203,13 @@
       (with-redefs [d/exponential (fn [rate] (swap! calls inc) (original rate))]
         (evaluate p [0.0] nil)
         (is (= 1 @calls))))))
+
+(deftest reusable-backend-rebinds-and-replaces
+  (let [calls (atom [])
+        provider (cpu/reusable-backend
+                  (fn [[shape value]]
+                    (swap! calls conj shape)
+                    {:runs [value]
+                     :bind (fn [[s v]] (when (= s shape) [v]))}))]
+    (is (= [[1] [2] [3] [4]] (mapv (comp :runs provider) [[:a 1] [:a 2] [:b 3] [:a 4]])))
+    (is (= [:a :b :a] @calls))))

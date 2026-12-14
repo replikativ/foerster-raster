@@ -1,12 +1,7 @@
 (ns foerster-raster.numerical.cpu
   "Experimental Raster CPU consumer. Only the closed numerical vocabulary
   reaches the compiler. Foerster supplies the reference score and validates exceptional inputs."
-  (:require [foerster-raster.numerical.plan :as plan]
-            [org.replikativ.foerster.analysis :as a]
-            [org.replikativ.foerster.block :as block]
-            [org.replikativ.foerster.inference.compiled :as c]
-            [foerster-raster.numerical.laws :as laws]
-            [org.replikativ.foerster.runtime.choice :as choice]
+  (:require [org.replikativ.foerster.inference.numerical :as numerical]
             [raster.ad.reverse :as rev]
             [raster.arrays]
             [raster.core]
@@ -71,78 +66,35 @@
           f))
       (finally (remove-ns name)))))
 
-(defn- check-vector [^doubles x n]
-  (when-not (and (instance? double/1 x) (= n (alength x)))
-    (throw (ex-info "Wrong latent vector shape" {:expected n})))
-  x)
+(defn backend
+  "Compile only closed batches. Rebinding never captures the first dataset."
+  [batches]
+  (let [layouts (mapv layout batches)
+        kernels (into {} (map (fn [form] [form (build-kernel form)]))
+                      (distinct (map :form layouts)))
+        bind-layouts (fn [layouts]
+                       (when (every? #(contains? kernels (:form %)) layouts)
+                         (mapv (fn [{:keys [form args]}]
+                                 (let [kernel (kernels form)]
+                                   (fn [theta initial] (apply kernel theta initial args))))
+                               layouts)))]
+    {:runs (bind-layouts layouts)
+     :kernel-count (count kernels)
+     :bind (fn [new-batches] (bind-layouts (mapv layout new-batches)))}))
 
-(defn- description [{:keys [addresses coordinates supports]}]
-  ;; Kernels operate on natural values. Foerster owns the transforms,
-  ;; log-Jacobian and gradient pullback, including on a partial block.
-  (let [base {:block/id :numerical :block/target :complete-conditional}]
-    (if (every? #{:real} supports)
-      (assoc base :block/latents [{:name :theta :shape [(count coordinates)] :support :real}])
-      (assoc base :block/coordinates :constrained
-             :block/latents (mapv (fn [i support]
-                                    {:name (addresses i) :shape [] :support support})
-                                  coordinates supports)))))
+(defn prepare [application]
+  (numerical/prepare application backend))
 
-(defn- materialize [application {:keys [coordinates addresses status score-mode] :as p} layouts kernels]
-  (let [[model args] (a/application-parts application)
-        {:keys [log-density] actual :addresses} (apply c/compile-density model args)
-        _ (when-not (= addresses actual) (throw (ex-info "Latent order changed" {})))
-        n (count addresses)
-        k (count coordinates)
-        expand (fn [^doubles x fixed]
-                 (check-vector x k)
-                 (if (= :complete status)
-                   x
-                   (let [full (aclone ^doubles (check-vector fixed n))]
-                     (dotimes [i k] (aset full (int (coordinates i)) (aget x i)))
-                     full)))
-        guards (mapv #(get-in laws/capabilities [% :standard?]) (:score-laws p))
-        runs (mapv (fn [{:keys [form args]}] [(kernels form) args]) layouts)
-        vg (fn [x fixed]
-             (let [full (expand x fixed)
-                   fuse? (and (= :fused score-mode)
-                              (choice/standard-scoring?)
-                              (every? (fn [standard?] (standard?)) guards))
-                   reference (when-not fuse? (log-density full))
-                   dx (double-array k)
-                   joint (reduce
-                          (fn [sum [kernel args]]
-                            (let [[value grad] (apply kernel full (if fuse? sum 0.0) args)]
-                              (dotimes [i k]
-                                (aset dx i (+ (aget dx i) (aget ^doubles grad (int (coordinates i))))))
-                              value))
-                          0.0 runs)]
-               ;; Exceptional inputs retain Foerster's validation and
-               ;; distinction between a thrown error and an infinite score.
-               [(or reference (if (Double/isFinite joint) joint (log-density full))) dx]))]
-    (assoc (dissoc p :batches)
-           :active-addresses (mapv addresses coordinates)
-           :block (block/block (description p)
-                               {:log-density (fn [x fixed] (log-density (expand x fixed)))
-                                :value+grad vg}))))
-
-(defn prepare
-  "Compile one inspectable application. The returned :bind function can
-  reuse the kernels on a fresh application with compatible layouts. It
-  captures no input arrays. No global cache or implicit recompilation."
-  [application]
-  (let [p (plan/inspect application)]
-    (if (= :declined (:status p))
-      p
-      (let [layouts (mapv layout (:batches p))
-            kernels (into {} (map (fn [form] [form (build-kernel form)]))
-                          (distinct (map :form layouts)))
-            bind-plan (fn [app]
-                        (let [new-plan (plan/inspect app)
-                              new-layouts (mapv layout (:batches new-plan))]
-                          (cond
-                            (= :declined (:status new-plan)) new-plan
-                            (every? #(contains? kernels (:form %)) new-layouts)
-                            (materialize app new-plan new-layouts kernels)
-                            :else {:status :declined :refusals [{:reason :new-layout}]})))]
-        (assoc (materialize application p layouts kernels)
-               :bind bind-plan :kernel-count (count kernels))))))
+(defn reusable-backend
+  "Caller-owned reuse of one family of kernels. Replace on a layout miss.
+  Only the binding function survives between calls, never the bound runs."
+  ([] (reusable-backend backend))
+  ([compile-batches]
+   (let [binder (atom nil)]
+     (fn [batches]
+       (locking binder
+         (if-let [runs (when-let [bind @binder] (bind batches))]
+           {:runs runs}
+           (let [compiled (compile-batches batches)]
+             (reset! binder (:bind compiled))
+             compiled)))))))

@@ -1,6 +1,6 @@
 (ns foerster-raster.numerical.ladder
   (:require [foerster-raster.numerical.cpu :as cpu]
-            [foerster-raster.numerical.plan :as plan]
+            [org.replikativ.foerster.inference.numerical.plan :as plan]
             [org.replikativ.foerster.analysis :as a]
             [org.replikativ.foerster.block :as block]
             [org.replikativ.foerster.dist :as d]
