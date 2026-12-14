@@ -10,6 +10,10 @@ ladder=experiments/comparison/ladder
 opts=(-J-Xmx3g -J-XX:ActiveProcessorCount=4 -J-Xss8m -J--enable-native-access=ALL-UNNAMED
       -J--add-modules=jdk.incubator.vector -J-XX:ReservedCodeCacheSize=512m
       -Sdeps "$deps" -M:changepoint-bench)
+if [[ ${1:-} == simulators ]]; then
+  shift
+  exec clojure "${opts[@]}" -m foerster-raster.numerical.simulators "$@"
+fi
 if [[ ${1:-} == dynamic ]]; then
   exec clojure "${opts[@]}" -m foerster-raster.numerical.dynamic
 fi

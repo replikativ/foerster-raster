@@ -351,3 +351,73 @@ was 0.34094. Each run computed 9,604 forecasts, one per initialization
 and upstream proposal. The counter measures this task's replay behavior.
 Other simulator effects can force earlier restarts. This is a correctness
 experiment, with no matched performance comparison against another system.
+
+## Measuring simulator replay
+
+Run this in a dedicated JVM with the experimental checkouts described above.
+
+```sh
+bash experiments/foerster_raster/numerical/run.sh simulators 4000 2
+```
+
+The arguments are iterations per chain and paired repetitions. Each case
+warms both policies for up to 800 iterations before timing. Each measured run uses
+four chains, discards the first quarter and alternates policy order across
+seeds starting at 42. Timing includes inference setup and world release.
+Enumeration and post-run validation are outside the timer.
+
+* **Agents** models 8,192 residents on a ring. A campaign may occur at
+  each of four dates. Only an active campaign draws a direction, so the
+  number of simulator choices ranges from four to eight. Residents respond
+  to their own state, their two neighbors, a fixed individual preference
+  and the campaign. A step allocates a new state array so saved states are
+  never mutated.
+* **State** models a hidden two-state Markov forcing with 0.65 persistence.
+  Each of six intervals advances a nonlinear relaxation equation by 2,048
+  Euler steps. Later transitions depend on the saved continuous state and
+  the previous regime.
+
+Both use `numerical/after` and the same Gaussian calibration model.
+The sampler moves a shared bias with Raster NUTS, then one live upstream
+choice with MH. For each possible path, integrating out the standard
+normal bias gives observation covariance I + 11ᵀ and conditional bias mean
+sum(observation − forecast) / (1 + number of observations). Enumeration
+covers all 81 intervention histories or 64 regime paths.
+
+The control temporarily rebinds Foerster's private replay-origin function
+to restart every proposal from the first simulator choice. This JVM-wide
+instrumentation belongs only in the standalone benchmark. Both policies
+use the same sampler, draws and compiled gradients. The control still
+holds the forecast fixed during leapfrog steps. It measures restart
+cost within Foerster and says nothing about another system's replay policy.
+
+Each stage counter measures calls including rejected proposals. The runner
+checks every retained forecast, branch history, bias and pointwise score.
+It requires identical seeded histories and bias draws across policies.
+At 1,200 iterations or more it also checks both posterior means within
+five Monte Carlo standard errors and flags R-hat at or above 1.05.
+Inspect the printed R-hat and bulk ESS before using timings.
+
+### Local CPU results
+
+Foerster 1d76a96, Raster 26e3a571, JDK 25, four logical CPUs on an
+i7-8700K. The [raw results](simulators.edn) include the warmup pair
+(seed 41). Values below average measured seeds 42 and 43, each with
+12,000 retained samples per policy. Allocation is cumulative JVM thread
+allocation during inference in decimal GB. It does not measure retained heap.
+
+| Model | Restart | Stage calls | Seconds | Allocated GB | Bulk ESS/s |
+| --- | --- | ---: | ---: | ---: | ---: |
+| Agents | First choice | 122,558 | 10.74 | 22.79 | 90 |
+| Agents | Savepoint | 40,031 | 6.15 | 12.35 | 158 |
+| State | First choice | 183,309 | 8.92 | 16.77 | 30 |
+| State | Savepoint | 56,108 | 5.65 | 11.49 | 47 |
+
+Bulk ESS/s divides the sum of the smaller of the two bulk ESS values
+per run by total elapsed seconds. Every measured posterior mean was
+within 1.25 estimated Monte Carlo standard errors of the enumerated value.
+Both policies retained identical draws. Agent R-hat peaked at 1.006.
+The regime count reached R-hat 1.037 with only 265–267 bulk effective
+samples per run. Treat the latter as a mixing warning even though the
+means agree. The paired timings measure the cost of producing the same
+chains. They do not establish time to convergence.
