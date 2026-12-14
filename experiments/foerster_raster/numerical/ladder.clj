@@ -7,6 +7,7 @@
             [org.replikativ.spindel.core :refer [task]]
             [org.replikativ.foerster.core :as infer]
             [org.replikativ.foerster.diagnostics :as diag]
+            [org.replikativ.foerster.measure :as measure]
             [org.replikativ.foerster.benchmark-test :as harness]))
 
 ;; Load the ladder definitions with -i from the Foerster checkout.
@@ -33,7 +34,7 @@
                     slope (/ (- (* 8.0 (- (f 1) (f -1))) (- (f 2) (f -2))) (* 12.0 h))]
                 (abs (- (aget ^doubles dx i) slope))))
         ge (apply max (map err (range dim)))]
-    (prn model size :dimension dim :value v :gradient-error ge)
+    (prn model size :score-mode (:score-mode prepared) :dimension dim :value v :gradient-error ge)
     (assert (= v (score x nil)))
     (assert (< ge 1e-5))))
 
@@ -46,20 +47,43 @@
         (assert (= :complete (:status bound)) (pr-str (dissoc bound :block)))
         (check model size bound)))))
 
+(defn- block-model [b]
+  (let [init (vec (repeat (block/dimension b) 0.0))]
+    #(task (sample (block/block-dist b {}) :id :theta :init init))))
+
+(defn- trial [model seed]
+  (let [t (System/nanoTime)
+        p (harness/run-infer seed #(infer/infer model {:method :nuts :iterations 1000 :burn 250 :chains 4 :seed seed}))
+        seconds (/ (- (System/nanoTime) t) 1e9)]
+    {:seconds seconds :chains (mapv (comp vec measure/get-value first) (measure/get-particles p))
+     :summary (select-keys (diag/summary p first) [:mean :sd :rhat :ess-bulk])}))
+
 (defn compare-nuts [cases]
   (let [args (fixture cases "radon" "large")
-        b (:block (cpu/prepare (app cases "radon" "large")))
-        dim (block/dimension b)
-        auto #(task (sample (block/block-dist b {}) :id :theta :init (vec (repeat dim 0.0))))
-        manual (#'comparison.raster-ladder/prepare #'comparison.raster-ladder/scaled-exit-lp args)]
-    (doseq [rep (range 4) arm (if (even? rep) [:manual :auto] [:auto :manual])]
-      (let [model (if (= arm :auto) auto manual)
-            seed (+ 41 rep)
-            t (System/nanoTime)
-            p (harness/run-infer seed #(infer/infer model {:method :nuts :iterations 1000 :burn 250 :chains 4 :seed seed}))
-            seconds (/ (- (System/nanoTime) t) 1e9)]
-        (prn rep arm seconds (select-keys (diag/summary p first) [:mean :sd :rhat :ess-bulk]))
-        (flush)))))
+        prepared (cpu/prepare (app cases "radon" "large"))
+        _ (assert (= :fused (:score-mode prepared)))
+        b (:block prepared)
+        density (block/capability b :log-density)
+        vg (block/capability b :value+grad)
+        ;; Same compiled kernels. Recompute and substitute the reference
+        ;; value to isolate scoring cost and compare all retained draws.
+        reference (assoc-in b [:capabilities :value+grad]
+                            (fn [x fixed]
+                              (let [v (density x fixed)
+                                    [actual grad] (vg x fixed)]
+                                (assert (= (Double/doubleToRawLongBits v)
+                                           (Double/doubleToRawLongBits actual)))
+                                [v grad])))
+        models {:reference (block-model reference) :fused (block-model b)
+                :manual (#'comparison.raster-ladder/prepare #'comparison.raster-ladder/scaled-exit-lp args)}]
+    (doseq [rep (range 4)]
+      (let [order (if (even? rep) [:manual :reference :fused] [:fused :reference :manual])
+            runs (into {} (for [arm order]
+                            (let [{:keys [seconds summary chains]} (trial (models arm) (+ 41 rep))]
+                              (prn rep arm seconds summary)
+                              (flush)
+                              [arm chains])))]
+        (assert (= (:reference runs) (:fused runs)))))))
 
 (defn -main [path]
   (try

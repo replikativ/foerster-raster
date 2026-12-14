@@ -1,10 +1,12 @@
 (ns foerster-raster.numerical.cpu
   "Experimental Raster CPU consumer. Only the closed numerical vocabulary
-  reaches the compiler. Scores and constructor validation stay in Foerster."
+  reaches the compiler. Foerster supplies the reference score and validates exceptional inputs."
   (:require [foerster-raster.numerical.plan :as plan]
             [org.replikativ.foerster.analysis :as a]
             [org.replikativ.foerster.block :as block]
             [org.replikativ.foerster.inference.compiled :as c]
+            [foerster-raster.numerical.laws :as laws]
+            [org.replikativ.foerster.runtime.choice :as choice]
             [raster.ad.reverse :as rev]
             [raster.arrays]
             [raster.core]
@@ -29,11 +31,11 @@
                         (if (apply = (map #(Double/doubleToLongBits %) values))
                           (field 'Double (first values))
                           (list 'raster.arrays/aget (field '(Array double) (double-array values)) 'i)))
-                :literal (case x -0.5 -0.5)
-                :square (let [value (emit x)
-                              z (symbol (str "z" (count @bindings)))]
-                          (vswap! bindings into [z value])
-                          (list 'raster.numeric/* z z))
+                :scaled-square (let [scale (emit x)
+                                     value (emit y)
+                                     z (symbol (str "z" (count @bindings)))]
+                                 (vswap! bindings into [z value])
+                                 (list 'raster.numeric/* (list 'raster.numeric/* scale z) z))
                 :softplus (list 'raster.sci.special/log1pexp (emit x))
                 :exp (list 'Math/exp (emit x))
                 :log (list 'Math/log (emit x))
@@ -44,10 +46,10 @@
                       (emit x) (emit y))))]
       (let [term (emit expression)
             params @params
-            signature (into '[theta :- (Array double) cnt :- Long]
+            signature (into '[theta :- (Array double) initial :- Double cnt :- Long]
                             (mapcat (fn [[sym type]] [sym :- type]) params))]
         {:form (list 'raster.core/deftm 'kernel signature :- 'Double
-                     (list 'loop '[i 0 s 0.0]
+                     (list 'loop '[i 0 s initial]
                            (list 'if '(< i (int cnt))
                                  (list 'let (into @bindings ['term term])
                                        '(recur (inc i) (raster.numeric/+ s term)))
@@ -74,7 +76,7 @@
     (throw (ex-info "Wrong latent vector shape" {:expected n})))
   x)
 
-(defn- materialize [application {:keys [coordinates addresses status] :as p} layouts kernels]
+(defn- materialize [application {:keys [coordinates addresses status score-mode] :as p} layouts kernels]
   (let [[model args] (a/application-parts application)
         {:keys [log-density] actual :addresses} (apply c/compile-density model args)
         _ (when-not (= addresses actual) (throw (ex-info "Latent order changed" {})))
@@ -87,15 +89,25 @@
                    (let [full (aclone ^doubles (check-vector fixed n))]
                      (dotimes [i k] (aset full (int (coordinates i)) (aget x i)))
                      full)))
+        guards (mapv #(get-in laws/capabilities [% :standard?]) (:score-laws p))
+        runs (mapv (fn [{:keys [form args]}] [(kernels form) args]) layouts)
         vg (fn [x fixed]
              (let [full (expand x fixed)
-                   value (log-density full)
-                   dx (double-array k)]
-               (doseq [{:keys [form args]} layouts]
-                 (let [[_ grad] (apply (kernels form) full args)]
-                   (dotimes [i k]
-                     (aset dx i (+ (aget dx i) (aget ^doubles grad (int (coordinates i))))))))
-               [value dx]))]
+                   fuse? (and (= :fused score-mode)
+                              (choice/standard-scoring?)
+                              (every? (fn [standard?] (standard?)) guards))
+                   reference (when-not fuse? (log-density full))
+                   dx (double-array k)
+                   joint (reduce
+                          (fn [sum [kernel args]]
+                            (let [[value grad] (apply kernel full (if fuse? sum 0.0) args)]
+                              (dotimes [i k]
+                                (aset dx i (+ (aget dx i) (aget ^doubles grad (int (coordinates i))))))
+                              value))
+                          0.0 runs)]
+               ;; Exceptional inputs retain Foerster's validation and
+               ;; distinction between a thrown error and an infinite score.
+               [(or reference (if (Double/isFinite joint) joint (log-density full))) dx]))]
     (assoc (dissoc p :batches)
            :active-addresses (mapv addresses coordinates)
            :block (block/block {:block/id :numerical

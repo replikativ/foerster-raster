@@ -121,3 +121,58 @@
                      (observe (d/zero-inflated 0.4 (d/normal x 1.0)) 0.0 :id :y)
                      x))]
     (is (= :declined (:status (plan/inspect (a/application m)))))))
+
+(deftest fused-score-retains-library-semantics
+  (let [p (cpu/prepare (a/application regression (mapv #(* 0.031 %) (range 259))))
+        score (block/capability (:block p) :log-density)]
+    (is (= :fused (:score-mode p)))
+    (doseq [x [0.0 -0.0 0.314 -1.0e-160 1.0e152 1.0e160]]
+      (is (= (Double/doubleToRawLongBits (score (double-array [x]) nil))
+             (Double/doubleToRawLongBits (first (evaluate p [x] nil))))))
+    ;; A finite input can overflow a mean expression. The normal
+    ;; constructor must still report its usual validation error.
+    (is (= ::d/invalid-parameters
+           (try (evaluate p [Double/MAX_VALUE] nil)
+                (catch clojure.lang.ExceptionInfo e (:type (ex-data e))))))
+    (let [calls (atom 0)
+          original d/logpdf]
+      (with-redefs [d/logpdf (fn [law x] (swap! calls inc) (original law x))]
+        (evaluate p [0.5] nil)
+        (is (= 260 @calls))))))
+
+(def interleaved
+  (a/model []
+           (let [x (sample (d/normal 0.0 1.0) :id :x)]
+             (observe (d/normal x 1.0) 1.0 :id :first)
+             (observe (d/normal (* x x) 1.0) 1.0 :id :middle)
+             (observe (d/normal x 1.0) 2.0 :id :last)
+             x)))
+
+(def constant-observation
+  (a/model []
+           (let [x (sample (d/normal 0.0 1.0) :id :x)]
+             (observe (d/normal 1.0 1.0) 2.0 :id :fixed)
+             x)))
+
+(deftest grouping-must-not-change-the-joint
+  (doseq [model [interleaved constant-observation mixed]]
+    (is (= :reference (:score-mode (plan/inspect (a/application model)))))))
+
+(deftest exact-rules-compose-with-validation
+  (let [model (a/model []
+                       (let [x (sample (d/normal 0.0 1.0) :id :x)]
+                         (observe (d/exponential (Math/exp x)) 2.0 :id :wait)
+                         x))
+        p (cpu/prepare (a/application model))
+        score (block/capability (:block p) :log-density)]
+    (is (= :fused (:score-mode p)))
+    (is (= [(score (double-array [0.0]) nil) [-1.0]] (evaluate p [0.0] nil)))
+    (doseq [x [-1000.0 1000.0]]
+      (is (= ::d/invalid-parameters
+             (try (evaluate p [x] nil)
+                  (catch clojure.lang.ExceptionInfo e (:type (ex-data e)))))))
+    (let [calls (atom 0)
+          original d/exponential]
+      (with-redefs [d/exponential (fn [rate] (swap! calls inc) (original rate))]
+        (evaluate p [0.0] nil)
+        (is (= 1 @calls))))))

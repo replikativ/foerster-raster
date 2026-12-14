@@ -61,19 +61,21 @@
   (let [dependencies (cond-> reads (= kind :latent) (conj id))
         base {:site id :address address :dependencies dependencies}]
     (try
-      (let [score (if (= :factor kind)
-                    (scalar index (:expr (first (:args dist))))
-                    (let [args (mapv :expr (:args dist))
-                          [ctor :as node] (if-let [ctor (:ctor dist)]
-                                            [ctor args]
-                                            (constructor (first args)))
-                          law (lower-law index node)
-                          rule (get law kind)]
-                      (when-not rule (decline :law {:ctor ctor}))
-                      (or (rule (scalar index (if (= kind :latent) (->Latent id) (:value observed)))
-                                (:args law))
-                          (decline :domain {:ctor ctor}))))]
-        (assoc base :score score))
+      (if (= :factor kind)
+        (assoc base :score (scalar index (:expr (first (:args dist)))))
+        (let [args (mapv :expr (:args dist))
+              [ctor :as node] (if-let [ctor (:ctor dist)]
+                                [ctor args]
+                                (constructor (first args)))
+              law (lower-law index node)
+              rule (get law kind)]
+          (when-not rule (decline :law {:ctor ctor}))
+          (assoc base
+                 :score-law (when (and (:standard? law) (:exact-score? law)
+                                       ((:exact-score? law) (:args law))) ctor)
+                 :score (or (rule (scalar index (if (= kind :latent) (->Latent id) (:value observed)))
+                                  (:args law))
+                            (decline :domain {:ctor ctor})))))
       (catch clojure.lang.ExceptionInfo e
         (if (= ::unsupported (:type (ex-data e)))
           (assoc base :refusal (dissoc (ex-data e) :type))
@@ -86,7 +88,6 @@
                 (:theta :data) (let [slot (count @values)]
                                  (vswap! values conj x)
                                  [op slot])
-                :literal expr
                 (into [op] (map visit (rest expr)))))]
       [(visit score) @values])))
 
@@ -108,14 +109,21 @@
                    :when (some eligible-set dependencies)
                    :let [[expression values] (template score)]]
                {:site site :expression expression :values values})
-        groups (group-by :expression rows)]
+        groups (group-by :expression rows)
+        batches (mapv (comp batch groups) (distinct (map :expression rows)))]
     {:status (cond (empty? eligible) :declined
                    (= eligible latent-ids) :complete
                    :else :partial)
      :addresses (mapv #(get-in graph [:sites % :address]) latent-ids)
      :coordinates (mapv index eligible)
      :refusals refused
-     :batches (mapv (comp batch groups) (distinct (map :expression rows)))}))
+     ;; Even a constant or frozen site omitted from the gradient matters
+     ;; for a joint. Never silently switch to a regrouped sum.
+     :score-laws (set (keep :score-law factors))
+     :score-mode (if (and (seq eligible) (every? :score-law factors)
+                          (= (map key sites) (mapcat :sites batches)))
+                   :fused :reference)
+     :batches batches}))
 
 (defn inspect
   "Inspect without running the model or compiling Raster. A partial plan

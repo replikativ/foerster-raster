@@ -1,6 +1,6 @@
 # From a Foerster application to a conditional gradient
 
-Local CPU experiment with Foerster 33ec849 and Raster cc83c092. The bridge
+Local CPU experiment with Foerster af5073e and Raster 26e3a571. The bridge
 library and its published dependencies are unchanged. Use JDK 25.
 
 ```clojure
@@ -48,11 +48,18 @@ trace from sampled vectors. See ladder.clj for the explicit NUTS wrapper.
   application and reuses matching kernel forms with new arguments.
   A different layout, including a column becoming constant, can require
   fresh preparation. Compiler errors propagate.
-* Foerster's compiled joint supplies the scalar on both entry points.
-  Raster supplies derivatives only. This keeps validation, constants and
-  score summation order intact. A fused implementation would need to
-  preserve those semantics, including invalid parameters and nonfinite
-  intermediates. Do not use a regrouped derivative objective as the score.
+* The scalar-only entry point always calls Foerster. For :value+grad,
+  :score-mode is :fused when all sites provide an exact score and the
+  batches cover every site in execution order. The next kernel starts
+  with the previous joint value. This preserves sequential rounding.
+  The current exact rules cover normals with fixed positive scales and
+  exponential observations. Invalid means or rates force a nonfinite
+  score, which sends evaluation to Foerster for validation. Replacing
+  a constructor or scorer also forces reference scoring. Gradient rules
+  still assume the original mathematics.
+* Other plans use :reference. This includes mixed blocks, omitted sites,
+  interleaved templates that would change the sum order, dynamic normal
+  scales and laws that omit constants. They retain compiled derivatives.
 
 This is a feasibility probe. It assumes stable model definitions and
 immutable inputs across analysis and execution. No dynamic traces,
@@ -80,8 +87,11 @@ input digest and small-case eligibility. For complete plans it compares
 each derivative at one nonzero vector with a five-point central difference of the
 Foerster score, then repeats on larger datasets using the small kernels.
 The score equality check tests consistency of the two block entry points.
-Both use the same scorer. Finally it alternates generated and handwritten
-Radon blocks on the large fixture. Each run uses four chains, 1,000
+For fused plans the scalar comes from independent implementations.
+Finally the large Radon benchmark compares the handwritten block, the
+fused block and a control that recomputes the reference score for every
+gradient call. It checks the score bits at each control call and compares
+all retained parameter vectors across the two generated arms. Each run uses four chains, 1,000
 iterations and 250 burn-in iterations per chain. Timings exclude setup.
 Treat repetition zero as warm-up. Diagnostics describe the floor effect.
 The handwritten block drops constants and groups terms differently, so

@@ -1,11 +1,14 @@
 (ns foerster-raster.numerical.laws
   "Derivative objectives for resolved Foerster constructors. Each rule
   receives scalar IR and may decline for a particular observation.
-  Constants independent of all coordinates can be dropped here only.")
+  Only rules with an exact-score contract may supply the joint."
+  (:require [org.replikativ.foerster.dist :as dist]))
 
 (defn- normal [value [mu sigma]]
-  [:sub [:mul [:literal -0.5] [:square [:div [:sub value mu] sigma]]]
-   [:log sigma]])
+  ;; Preserve the library's multiplication and subtraction order, including
+  ;; the normalization constant. Nonfinite results require library validation.
+  [:sub [:sub [:scaled-square [:data -0.5] [:div [:sub value mu] sigma]] [:log sigma]]
+   [:data (* 0.5 (Math/log (* 2.0 Math/PI)))]])
 
 (defn- count-value? [[op x]]
   (and (= :data op) (<= 0.0 x) (== (Math/rint x) x)))
@@ -39,13 +42,23 @@
   (when (count-value? n)
     [:neg [:mul n [:softplus eta]]]))
 
+;; Exact rules must preserve validation. Invalid means or rates must
+;; make the objective nonfinite so the reference scorer can diagnose it.
+;; A substituted constructor may introduce other validation or effects.
+(defn- unchanged [v]
+  (let [original @v]
+    #(identical? original @v)))
+
 ;; A likelihood rule alone never authorizes a latent parameterization.
 (def capabilities
-  {'normal {:params [:scalar :scalar] :observed normal :latent normal}
+  {'normal {:params [:scalar :scalar] :observed normal :latent normal
+            :standard? (unchanged #'dist/normal)
+            :exact-score? (fn [[_ [op sigma]]] (and (= op :data) (pos? sigma)))}
    'binomial-logit {:params [:scalar :scalar] :observed binomial-logit
                     :log-mass-zero binomial-zero}
    'bernoulli-logit {:params [:scalar] :observed (fn [k [eta]] (binomial-logit k [[:data 1.0] eta]))
                      :log-mass-zero (fn [[eta]] [:neg [:softplus eta]])}
    'poisson {:params [:scalar] :observed poisson :log-mass-zero (fn [[rate]] [:neg rate])}
-   'exponential {:params [:scalar] :observed exponential}
+   'exponential {:params [:scalar] :observed exponential
+                 :standard? (unchanged #'dist/exponential) :exact-score? (constantly true)}
    'zero-inflated {:params [:scalar :law] :observed zero-inflated}})
