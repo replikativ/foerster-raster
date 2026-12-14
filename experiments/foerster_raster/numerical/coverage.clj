@@ -43,7 +43,7 @@
         opts {:method :nuts :numerical-backend backend :chains 4 :iterations 1000 :burn 250}
         plan (infer/explain-inference app opts)]
     (prn id (select-keys plan [:status :score-mode :refusals]))
-    (assert (= (get {:mixed :partial :student-t :declined :branching :declined} id :complete)
+    (assert (= (get {:mixed :mixed :student-t :declined :branching :declined} id :complete)
                (:status plan)) (str id " unexpected plan " plan))
     (when (= :complete (:status plan))
       (doseq [rep (range 4)]

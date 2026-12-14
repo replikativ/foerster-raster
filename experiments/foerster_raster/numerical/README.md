@@ -20,9 +20,10 @@ library and its published dependencies are unchanged. Use JDK 25.
 
 The model is an ordinary analysis/model. Only the explicit backend option
 changes NUTS dispatch. Foerster restores model results, natural latent
-values at their original addresses and deferred pointwise scores. Partial
-plans require an explicit complementary move and cannot run as whole-model
-NUTS. Reuse the same backend function across calls to amortize compilation.
+values at their original addresses and deferred pointwise scores for
+complete plans. Mixed inference automatically schedules a trace move
+beside the numerical conditional. Only low-level partial blocks returned
+by cpu/prepare require an explicit complementary move. Reuse the same backend function across calls to amortize compilation.
 It retains the last set of kernels and rebinds fresh inputs on every call.
 Using cpu/backend directly compiles on every call.
 
@@ -74,13 +75,13 @@ Using cpu/backend directly compiles on every call.
   score, which sends evaluation to Foerster for validation. Replacing
   a constructor or scorer also forces reference scoring. Gradient rules
   still assume the original mathematics.
-* Other plans use :reference. This includes mixed blocks, omitted sites,
+* Other plans use :reference. This includes partial plans from cpu/prepare, omitted sites,
   interleaved templates that would change the sum order, dynamic normal
   scales and laws that omit constants. They retain compiled derivatives.
 
 This is a feasibility probe. It assumes stable model definitions and
-immutable inputs across analysis and execution. No dynamic traces,
-discrete choices, GPU code, automatic fallback on compiler errors or
+immutable inputs across analysis and execution. No automatic extraction across changing site layouts,
+GPU code, automatic fallback on compiler errors or
 bounded compiler artifact lifetime have been demonstrated. A production
 interface should expose a Raster compilation API for anonymous kernels.
 
@@ -289,3 +290,41 @@ absolute errors across these runs were 0.025 for the strategy probability
 and 0.022 for the mean bias. These checks cover two estimands per model.
 They do not establish convergence of every latent or a general speedup
 from AD alone. In particular, the kernel and proposal schedule change too.
+
+### Automatic conditional extraction
+
+Run `bash "$runner" extract` with Foerster adea8a9. The ordinary models in
+extract.clj contain no explicit blocks. In each model the planner puts
+the strategy on trace MH and the continuous sites in one NUTS move.
+The switch case matches the first explicit calibration benchmark.
+The coupled case places a switch between two correlated Gaussian sites.
+The likelihood observes zero with a signed offset. The marginal switch
+probability is 0.4 by symmetry. In the positive case the conditional
+waiting-time rate has a Gamma posterior with shape 2 and rate 2 or 3.
+The switch weights include the integrated likelihood λ/(1+λ)².
+
+For every draw, the runner compares the model return with the original
+trace addresses and recomputes each pointwise log likelihood separately.
+It checks the posterior means against analytic values for mixed NUTS and
+requires a single backend compilation per application across four seeds.
+
+Local JDK 25 CPU run, four chains of 1,200 iterations with 300 discarded
+per chain. Warm medians over seeds 43–45, after the initial seed 42.
+ESS/s below is for the bias, second Gaussian latent or rate respectively.
+R-hat and absolute mean error are maxima across all reported coordinates
+and warm seeds. The shared host also ran other checks during this sweep.
+
+| Model | Method | Seconds | ESS/s | Max R-hat | Max mean error |
+|---|---|---:|---:|---:|---:|
+| Switch | Trace RMH | 0.517 | 716 | 1.0102 | 0.0274 |
+| Switch | Mixed NUTS | 1.364 | 945 | 1.0032 | 0.0136 |
+| Coupled | Trace RMH | 0.271 | 108 | 1.1328 | 0.2817 |
+| Coupled | Mixed NUTS | 0.820 | 832 | 1.0062 | 0.0927 |
+| Positive | Trace RMH | 0.433 | 581 | 1.0250 | 0.0243 |
+| Positive | Mixed NUTS | 0.798 | 1,286 | 1.0080 | 0.0402 |
+
+The two arms differ in moves per iteration. Trace RMH uses a fixed step
+of 0.9 and shows mixing warnings in every case. The comparison tests a
+fixed iteration budget and does not establish speed at matched accuracy.
+The scope is fixed site structure, including numeric expressions controlled
+by a discrete choice. The earlier agent benchmark still uses explicit blocks.
