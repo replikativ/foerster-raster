@@ -328,3 +328,26 @@ of 0.9 and shows mixing warnings in every case. The comparison tests a
 fixed iteration budget and does not establish speed at matched accuracy.
 The scope is fixed site structure, including numeric expressions controlled
 by a discrete choice. The earlier agent benchmark still uses explicit blocks.
+
+## Variable simulator structure
+
+Run `bash experiments/foerster_raster/numerical/run.sh dynamic` with the
+experimental Foerster provider checkout. The simulator draws a Bernoulli
+strategy with probability 0.4. When active it draws a second choice and
+returns a shift of +1 or −1 with equal probability. Otherwise the shift
+is zero. The terminal model draws x from Normal(shift, 1) and observes
+zero from Normal(x, 1).
+
+Integrating out x gives a likelihood ratio exp(−1/4) for the active
+branch. Its posterior probability is 0.341759 and the conditional mean
+of x is half the shift. The test exercises the MH selection correction
+as the live simulator address count changes between one and two.
+It checks posterior means, R-hat, address presence, retained forecasts,
+return values, pointwise scores and backend reuse across seeds.
+
+In a local CPU run with seeds 42–45, each with four chains of 2,400
+iterations including 400 warmup iterations, the pooled active fraction
+was 0.34094. Each run computed 9,604 forecasts, one per initialization
+and upstream proposal. The counter measures this task's replay behavior.
+Other simulator effects can force earlier restarts. This is a correctness
+experiment, with no matched performance comparison against another system.
