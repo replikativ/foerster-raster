@@ -1,6 +1,8 @@
 (ns foerster-raster.numerical.simulators
   "Paired replay experiments. Run in a dedicated JVM only."
-  (:require [foerster-raster.numerical.cpu :as cpu]
+  (:require [clojure.data.json :as json]
+            [clojure.java.io :as io]
+            [foerster-raster.numerical.cpu :as cpu]
             [org.replikativ.foerster.analysis :as a]
             [org.replikativ.foerster.benchmark-test :as harness]
             [org.replikativ.foerster.core :as infer]
@@ -105,9 +107,18 @@
             [path x]))
         (m/get-contexts posterior) (diag/pointwise-log-likelihood posterior)))
 
-(defn- trial [backend {:keys [ys id] :as spec} {:keys [paths means]} n seed policy]
+(defn- record-run [file run]
+  (with-open [recording (jdk.jfr.Recording. (jdk.jfr.Configuration/getConfiguration "profile"))]
+    (.start recording)
+    (let [result (run)]
+      (.stop recording)
+      (.dump recording (.toPath file))
+      result)))
+
+(defn- trial [backend {:keys [ys id] :as spec} {:keys [paths means]} n seed policy dir]
   (let [counts (mapv (fn [_] (LongAdder.)) ys)
-        app (num/after (simulator spec counts) :forecast calibration ys)
+        app (cond-> (num/after (simulator spec counts) :forecast calibration ys)
+              (= policy :joint) num/joint-refresh)
         burn (quot n 4)
         opts {:method :nuts :numerical-backend backend :iterations n :burn burn :chains 4 :seed seed}
         run #(harness/run-infer seed (fn [] (infer/infer app opts)))
@@ -115,8 +126,9 @@
         bean (java.lang.management.ManagementFactory/getThreadMXBean)
         allocated (.getTotalThreadAllocatedBytes bean)
         start (System/nanoTime)
-        posterior (if (= policy :root)
-                    (with-redefs-fn {#'trace/replay-origin (fn [_ _] [:switch 0])} run)
+        posterior (case policy
+                    :root (with-redefs-fn {#'trace/replay-origin (fn [_ _] [:switch 0])} run)
+                    :profile (record-run (io/file dir (str (name id) ".jfr")) run)
                     (run))
         seconds (/ (- (System/nanoTime) start) 1e9)
         mb (/ (- (.getTotalThreadAllocatedBytes bean) allocated) 1e6)
@@ -131,26 +143,35 @@
     (if (= policy :root)
       (assert (and (apply = stages) (> (first stages) (* 4 (inc n)))))
       (assert (and (apply <= stages) (= (last stages) (* 4 (inc n))))))
-    (when (>= n 1200)
+    (when (and dir (#{:anchored :joint} policy))
+      (let [values (map (fn [[path x]] [(count (filter first path)) x]) samples)]
+        (spit (io/file dir (str "foerster-" (name id) "-" (name policy) "-" seed ".json"))
+              (json/write-str {:system "foerster" :case id :move policy :seed seed :seconds seconds
+                               :chains (partition (- n burn) values)}))))
+    (when (and (>= n 1200) (not= policy :profile))
       (doseq [[truth {:keys [mean mcse rhat]}] (map vector means summaries)]
         (assert (< (abs (- mean truth)) (* 5 mcse)))
         (assert (< rhat 1.05))))
     samples))
 
-(defn -main [& [iterations repetitions]]
+(defn -main [& [iterations repetitions dir]]
   (try
     (let [n (parse-long (or iterations "4000"))
-          reps (parse-long (or repetitions "2"))]
+          reps (parse-long (or repetitions "2"))
+          pair (if dir [:anchored :joint] [:anchored :root])]
+      (when dir (.mkdirs (io/file dir)))
       (doseq [spec cases]
         (let [ref (reference spec)
-              backend (cpu/reusable-backend)]
-          (let [warm (min 800 n)
-                root (trial backend spec ref warm 41 :root)
-                anchored (trial backend spec ref warm 41 :anchored)]
-            (assert (= root anchored)))
+              backend (cpu/reusable-backend)
+              run-pair (fn [n seed output]
+                         (let [[left right] (if (even? seed) pair (reverse pair))
+                               a (trial backend spec ref n seed left output)
+                               b (trial backend spec ref n seed right output)]
+                           (when-not dir
+                             (assert (= a b) "Seeded draws differ between replay policies"))))]
+          (run-pair (min 800 n) 41 nil)
           (doseq [seed (range 42 (+ 42 reps))]
-            (let [[first-policy second-policy] (if (even? seed) [:anchored :root] [:root :anchored])
-                  a (trial backend spec ref n seed first-policy)
-                  b (trial backend spec ref n seed second-policy)]
-              (assert (= a b) "Seeded draws differ between replay policies"))))))
+            (run-pair n seed dir))
+          (when (and dir (System/getenv "SIM_PROFILE"))
+            (trial backend spec ref (min 1600 n) 44 :profile dir)))))
     (finally (shutdown-agents))))

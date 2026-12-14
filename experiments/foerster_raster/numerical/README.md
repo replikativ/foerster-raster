@@ -421,3 +421,109 @@ The regime count reached R-hat 1.037 with only 265–267 bulk effective
 samples per run. Treat the latter as a mixing warning even though the
 means agree. The paired timings measure the cost of producing the same
 chains. They do not establish time to convergence.
+
+## Comparing simulator moves across systems
+
+With no output directory, `simulators` retains the replay experiment above.
+Passing an absolute directory instead compares single-site MH with a
+joint simulator prior refresh. The numerical conditional is identical.
+Both policies execute one simulator proposal per iteration. In Foerster
+the joint variant is `(num/joint-refresh (num/after simulate :forecast calibration ys))`.
+It redraws a whole upstream path and preserves the current bias. This trades
+prefix reuse for a chance to move several correlated choices at once.
+
+Run from foerster-raster with the experimental Foerster and Raster checkouts,
+JDK 25, Julia 1.11 with the Foerster Gen environment, and Python with PyMC,
+Numba and arviz-stats. Use a dedicated CPU set for comparable timings.
+The PyMC parallel launcher uses Linux fork. Run it in a fresh process.
+
+```sh
+b=experiments/foerster_raster/numerical
+d="$PWD/target/simulator-draws"
+export OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1
+export FOERSTER=/path/to/experimental/foerster RASTER=/path/to/raster
+SIM_PROFILE=1 bash "$b/run.sh" simulators 4000 2 "$d"
+clojure -M "$b/allocations.clj" "$d/agents.jfr" "$d/state.jfr"
+julia --threads=4 --project="$FOERSTER/experiments/comparison/gen" "$b/simulators.jl" "$d" 4000 2
+julia --threads=4 --project="$FOERSTER/experiments/comparison/gen" "$b/simulators.jl" "$d" 4000 2 prior
+SIM_CORES=4 python "$b/simulators_pymc.py" "$d" 4000 2
+python "$b/simulator_report.py" "$d" 4000 2
+```
+
+All three target the same joint posterior over active counts and bias.
+The Julia implementation combines Gen's static outer model with a dynamic
+simulator. Both Gen variants use MH regeneration of the entire simulator.
+One uses a prior MH proposal for the bias and the other uses exact Gaussian
+Gibbs, which exploits conjugacy in these models.
+PyMC uses NUTS and a blocked BinaryMetropolis step. It samples independent
+directions even on inactive dates, where their probabilities integrate to
+one. A two-entry cache covers the current and proposed simulator inputs.
+The simulator runs in Numba behind a Python PyTensor Op. PyTensor can use
+object mode at that boundary. No sampler uses the enumerated path table.
+
+Each arm warms up before measurement. Reported wall time covers four chains
+including tuning. Foerster includes inference setup and teardown, Julia
+times the chain ensemble, and PyMC times `pm.sample` including worker startup
+and posterior conversion after step construction. The runners save retained
+draws outside the timer. Use the shared report for comparisons. It recomputes
+rank-normalized R-hat, bulk ESS and mean MCSE via arviz-stats from all four
+chains separately for each seed and verifies means against a second NumPy
+enumeration. It flags R-hat ≥ 1.01, mean errors over five MCSE or reported
+divergences. Divergence counts are exported by the PyMC runner only.
+
+### Allocation study
+
+`SIM_PROFILE=1` runs separate single-site chains with JFR after the timed
+pairs. On this machine the first allocation weights on carrier threads
+included gigabytes of earlier activity. The script drops weights ≥ 1 GB
+and prints sample count, excluded count and remaining weighted MB. Check
+this total against the JVM allocation counter before interpreting shares.
+Each sample is assigned to the first recognized project frame on the stack.
+Percentages are approximate and measure allocation churn, not retained heap.
+
+| Case | Samples kept | Excluded | Weighted MB | Counter MB | Spindel | Simulator | Proposal checks | Numerical | Replay checks |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Agents | 1,021 | 6 | 4,770 | 4,935 | 45% | 21% | 16% | 6% | 1% |
+| State | 1,350 | 6 | 4,706 | 4,567 | 63% | <1% | 10% | 5% | 2% |
+
+Remaining samples include Foerster trace operations and RNG. Within
+Spindel the costs spread across world versions, fork setup, collection
+and trace entries. Foerster's largest individual non-simulator site was
+`proposal?` inside the draw adapter. A candidate experiment is resolving
+the proposal protocol once when preparing a policy, preserving custom
+proposal implementations and replay behavior.
+
+### Four-chain results
+
+[Per-seed diagnostics](simulator-results.json) for Foerster 8fc94c6,
+Raster 26e3a571, Gen 0.4.8 and PyMC 6.4.0, using arviz-stats 1.3.3.
+Each row uses two seeds, 4,000 iterations per chain and 1,000 discarded.
+The ESS column averages the smaller bulk ESS across count and bias per
+seed. Rates divide the sum of those ESS values by total wall time.
+
+| Case | Simulator move and calibration | Mean s | ESS | ESS/s | Max R-hat |
+| --- | --- | ---: | ---: | ---: | ---: |
+| Agents | Foerster single + NUTS | 10.13 | 970 | 96 | 1.006 |
+| Agents | Foerster joint + NUTS | 11.27 | 3,570 | 317 | 1.001 |
+| Agents | Gen joint + prior MH | 4.34 | 3,760 | 866 | 1.002 |
+| Agents | Gen joint + Gibbs | 9.31 | 7,666 | 823 | 1.001 |
+| Agents | PyMC binary + NUTS | 11.45 | 3,692 | 322 | 1.002 |
+| State | Foerster single + NUTS | 11.99 | 266 | 22 | 1.037 |
+| State | Foerster joint + NUTS | 14.42 | 1,429 | 99 | 1.003 |
+| State | Gen joint + prior MH | 1.41 | 1,210 | 861 | 1.002 |
+| State | Gen joint + Gibbs | 2.42 | 1,712 | 706 | 1.004 |
+| State | PyMC binary + NUTS | 22.07 | 665 | 30 | 1.004 |
+
+The state single-site result has a mixing warning. Every mean was within
+2.43 MCSE of its reference. PyMC reported zero divergences. The two
+simulators have short, weakly observed paths, favorable to prior proposals.
+
+These are shared-host measurements with four logical CPUs per process
+group. Foerster used CPUs 4–7 and the parallel Julia and Python runs
+used 8–11. Other workloads ran concurrently and the groups can share
+physical cores. Treat the rates as indicative. The table uses the final
+four-worker runs. An earlier timing pass gave identical seeded draws
+for both Foerster moves and Gen Gibbs. Foerster joint achieved 324 and
+142 ESS/s on agents and state there, versus 317 and 99 here. Gen Gibbs
+achieved 847 and 788 versus 823 and 706. The difference between the
+PyMC and Foerster joint agent rates is below the observed timing variation.
