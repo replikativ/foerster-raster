@@ -527,3 +527,108 @@ for both Foerster moves and Gen Gibbs. Foerster joint achieved 324 and
 142 ESS/s on agents and state there, versus 317 and 99 here. Gen Gibbs
 achieved 847 and 788 versus 823 and 706. The difference between the
 PyMC and Foerster joint agent rates is below the observed timing variation.
+
+## Long switching paths and prepared observations
+
+Use the experimental Foerster checkout with `numerical/window-refresh`.
+The first command compares three simulator moves. The second is a paired
+experiment on the Spindel 0.2.214 experimental effect preparer. Run it in
+a separate JVM because it registers preparers and temporarily changes the
+replay call for all threads.
+
+```sh
+bash experiments/foerster_raster/numerical/run.sh paths 2400 2
+bash experiments/foerster_raster/numerical/run.sh paths 400 2 offers
+```
+
+The path has 24 binary regimes with initial probability 0.5 and persistence
+0.88. A regime contributes −1.15 or +1.15 to the observation mean.
+A shared standard normal bias is added to each mean. Conditional observation
+noise has unit standard deviation. NUTS moves the bias every iteration.
+The three simulator proposals are single-site, whole-path and a mixture
+of single-site and four-site windows. Each trial checks the returned bias,
+all 24 sampled regimes, the active count, forecast and pointwise scores.
+
+The reference sums paths by final regime and active count. At a given count
+the sum of residuals is fixed, so the bias integrates out analytically after
+the forward pass. Independent Gauss–Hermite integration of a two-state
+forward filter (320 nodes) agreed to 10 decimal places. The exact posterior
+means are 11.11188878 active dates and 0.07370623 bias.
+
+The offer experiment uses the same prepared model in both arms. It turns
+inline dispatch off in the control and requests Foerster's guarded Normal
+observation handler in both MH replay and NUTS write-back in the other arm.
+It requires successful inline decisions and identical seeded forecasts and
+biases, and alternates which arm goes first. Compilation, registration and
+the comparison instrumentation are experimental. No global preparer is
+installed by the numerical provider.
+
+### Allocation and replay checks
+
+With Foerster 8fc94c6 as baseline and c485ead after policy preparation
+and trace changes, 1,600 iterations on each of four chains (seed 42)
+produced identical retained count and bias arrays and identical stage
+counts. JVM-wide allocation during inference in decimal GB was as follows.
+
+| Case | Move | Before | After |
+| --- | --- | ---: | ---: |
+| Agents | Single | 4.90 | 4.48 |
+| Agents | Joint | 6.22 | 5.58 |
+| State | Single | 4.54 | 4.11 |
+| State | Joint | 5.29 | 4.64 |
+
+There was no consistent wall-clock improvement on the shared host.
+In separate JFR runs the approximate share attributed to proposal checks
+fell to around 5% on both models. Resolution still happens per policy.
+Spindel remained the largest allocation source.
+
+On the long path, the paired observation experiment successfully handled
+73,583 and 72,407 observations inline, including replayed proposals.
+The two controls allocated 3.07 and 3.01 GB. The paired inline runs
+allocated 1.65 and 1.53 GB. Both pairs retained identical forecasts and
+biases, with pointwise scores checked against the observations. These
+short runs test execution equivalence only. They do not establish
+convergence or safety for arbitrary effect handlers. The tested runtime
+is the published Spindel 0.2.214 dependency.
+
+### Guided path experiment
+
+```sh
+bash experiments/foerster_raster/numerical/run.sh paths 2400 2 guided
+```
+
+A backward pass computes the conditional transition probabilities
+`q(z[i] | z[i-1], y[i:])` assuming a zero bias. The simulator draws from
+these probabilities and adds a single factor equal to the accumulated
+log prior minus log guide. The actual likelihood still uses the sampled
+bias. Thus the guide changes the proposal and cancels out of the posterior.
+Every path retains positive probability on this fixture. The proposal
+is specific to this two-state model and is hand written. A separate
+enumeration of all 256 paths for the first eight dates verified the
+guide against the zero-bias conditional to 5e-14 in log probability.
+
+### Long-path diagnostics
+
+[Recorded results](path-results.edn) use Foerster 44454e6 and Raster
+26e3a571. Four chains each retained 1,800 draws per seed at 2,400
+iterations. ESS is the mean of the two per-seed bulk ESS estimates.
+R-hat is the maximum over both seeds and both quantities. All four
+arms have at least one diagnostic above the 1.01 target at this budget.
+
+| Proposal | Active count ESS | Bias ESS | Maximum R-hat |
+| --- | ---: | ---: | ---: |
+| Single site | 8.4 | 14.3 | 1.486 |
+| Whole path | 7.2 | 12.2 | 1.760 |
+| Four-site window mixture | 46.8 | 77.3 | 1.096 |
+| Guided whole path | 316.3 | 474.4 | 1.020 |
+
+The guided arm ran in a separate JVM. Timing varied with shared-host load.
+The diagnostics compare mixing per iteration on this model. They provide
+no general guarantee that a window or a guide will help another simulator.
+
+As a separate convergence check, `paths 8000 2 guided` retained 24,000
+draws per seed. The largest R-hat was 1.0059. Active-count bulk ESS was
+1,127 and 1,074. Mean count estimates were 11.1060 and 11.1704 and
+bias estimates were 0.07337 and 0.06838, all within one estimated MCSE
+of their references. Each run allocated about 74 GB cumulatively.
+This check used ordinary replay, with no inline observation experiment.
