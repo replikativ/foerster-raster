@@ -1,0 +1,1 @@
+[{:model :hierarchy, :steps 2, :setup 10.114890859, :host {:ns 22229, :bytes 23432}, :compiled {:ns 9338, :bytes 5112}} {:model :hierarchy, :steps 8, :setup 46.411153788, :host {:ns 35576, :bytes 50823}, :compiled {:ns 31227, :bytes 13712}} {:model :shell, :steps 2, :setup 25.601588076, :host {:ns 30627, :bytes 33999}, :compiled {:ns 15454, :bytes 10736}}]

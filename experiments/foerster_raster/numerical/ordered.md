@@ -188,3 +188,5 @@ the latter. This is an experimental single-address kernel. Use a new
 kernel for a different application. An unrecorded await, missing anchor
 or incompatible layout is refused. No speculative read of live FRP state
 or modification to Spindel is required.
+
+See [whole-score HMC and live replay](chain.md) for scalar adjoints, numerical chains and the Gen and PyMC comparisons.
