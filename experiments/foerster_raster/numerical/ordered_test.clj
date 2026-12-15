@@ -159,10 +159,10 @@
 (deftest nonlinear-scores
   (let [program (score/lower (anf/prepare robust))
         data [[0.0 -1.2 3.4] [0.2 -0.5 1.5] [1 1 0 0]]
-        segments (residual/specialize program data)
-        compiled (raster/prepare-series segments)]
+        segments (residual/specialize program data)]
     (is (= [1 1 3 4] (mapv :size segments)))
-    (doseq [args [data [[] [] []] [[0.0] [5.0] [1 0]]]
+    (doseq [compiled [(raster/prepare-series segments) (raster/prepare-scalar-series segments)]
+            args [data [[] [] []] [[0.0] [5.0] [1 0]]]
             :let [bound ((:bind compiled) (residual/specialize program args))
                   reference #(score/joint program args (zipmap [:a :b] %))]
             v [[0.3 -0.6] [-0.1 1.0] [0.1 0.1]]]
@@ -285,3 +285,31 @@
                  [(assoc row :size 2 :columns [(double-array [1 2])])]
                  [(assoc row :columns [(double-array [##Inf])])]]]
       (is (thrown? clojure.lang.ExceptionInfo (raster/prepare-snapshot bad))))))
+
+(deftest scalar-adjoints
+  (let [row {:size 1 :addresses [:x :z] :columns [(double-array [2.0])]
+             :body [:ordered-sum [:multiply [:column 0] [:theta 1]]]}
+        other (assoc row :body [:ordered-sum [:square [:theta 0]]])
+        snapshot (raster/prepare-scalars [row other])
+        series (raster/prepare-scalar-series [row other])
+        more (assoc row :size 3 :columns [(double-array [1.0 2.0 4.0])])]
+    (doseq [plan [snapshot series]]
+      (is (= [19.0 [6.0 2.0]] (value+grad plan [3.0 5.0])))
+      (is (thrown? clojure.lang.ExceptionInfo (value+grad plan [1.0])))
+      (is (thrown? clojure.lang.ExceptionInfo (value+grad plan [##NaN 1.0]))))
+    (is (= [35.0 [0.0 7.0]] (value+grad ((:bind series) [more]) [3.0 5.0])))
+    (is (thrown? clojure.lang.ExceptionInfo
+                 (raster/prepare-scalars [(assoc row :addresses (vec (range 17)))])))))
+
+(deftest sparse-adjoints-across-reduction-sizes
+  (let [row (fn [n]
+              {:size n :addresses [:u :v :w]
+               :columns [(double-array (map #(- (mod % 17) 8.0) (range n)))]
+               :body [:ordered-sum [:add [:multiply [:theta 2] [:column 0]] [:square [:theta 0]]]]})
+        bind (:bind (raster/prepare-scalar-series [(row 1)]))]
+    (doseq [n [1 17 513 65537]]
+      (let [segment (row n)
+            total (+ -8.0 (reduce + (first (:columns segment))))
+            [s g] (value+grad (bind [(row 1) segment]) [2.0 3.0 4.0])]
+        (is (== s (+ (* 4 total) (* 4 (inc n)))))
+        (is (= g [(* 4.0 (inc n)) 0.0 total]))))))
