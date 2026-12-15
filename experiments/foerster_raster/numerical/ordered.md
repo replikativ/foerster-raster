@@ -224,3 +224,60 @@ For a single latent, `simulation-hmc` supplies this derivative to Foerster's
 local HMC kernel. The original trace still determines acceptance. The
 two-coordinate example above exercises the score and its full gradient
 independently of the local HMC kernel.
+
+## Matched simulation benchmark
+
+[Results](scan-results.csv) are warm CPU timings from one shared host.
+Each evaluation uses the same two-state recurrence as `driven-system` in
+[ordered_test.clj](ordered_test.clj). Forcing and observations are sine
+and cosine sequences. The two standard normal parameters are fixed at
+0.78 and 0.55 during timing. The output is the joint log density and both
+derivatives. The report checks all twelve outputs against a separate
+forward sensitivity recurrence. It rejects missing or duplicated sizes,
+nonpositive timings and numerical disagreement.
+
+The Gen dynamic DSL rebuilds the constrained trace and calls
+`choice_gradients` on each evaluation. PyMC uses a PyTensor scan and
+compiles the joint and gradient together, with the default backend or
+Numba. Foerster binds the data columns and uses Raster's compiled reverse
+AD. Each timing excludes setup, compilation, initial binding and warmup.
+There is no sampling or ESS estimate. Rebinding cost and the cost to
+construct a trace in a full application may change the ranking.
+
+Each result is the median of 15 elapsed-time batches. The JVM uses 500
+warmup calls and 20 calls per batch. Gen and PyMC use one correctness
+call, five further warmup calls and five calls per batch. Concurrent
+work on the host varied, so treat the timings as exploratory. Versions
+were JDK 25, Raster cc83c092, Julia 1.11.6 with Gen 0.4.8, Python 3.13
+with PyMC 5.28.4, PyTensor 2.38.2 and Numba 0.68.1. PyTensor reported
+no linked BLAS. The model uses scalar transitions.
+
+Run from foerster-raster with the Julia project instantiated and JDK 25
+on the path. Adjust F for the Foerster checkout. Logs include compiler
+diagnostics. Pass an absolute path for the optional recording.
+
+```sh
+N=$PWD/experiments/foerster_raster/numerical
+F=$PWD/../foerster-compiler-review
+mkdir -p target/scan
+cd target/scan
+FOERSTER=$F bash "$N/ordered.sh" "$N/scan_bench.clj" "$PWD/scan.jfr" > raster.log
+julia --threads=1 --project="$F/experiments/comparison/gen" "$N/scan_gen.jl" > gen.log
+export OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1
+python "$N/scan_pymc.py" > pymc.log
+PYTENSOR_FLAGS=mode=NUMBA python "$N/scan_pymc.py" > numba.log
+python "$N/scan_report.py" raster.log gen.log pymc.log numba.log
+jfr print --json --events jdk.ObjectAllocationSample --stack-depth 8 scan.jfr |
+  python "$N/scan_allocations.py"
+```
+
+Thread bytes are measured using the JVM's current-thread allocation
+counter. For 4,096 steps it measured about 3.5 MB per evaluation. Two
+warm recordings showed the largest sampled sources were boxed doubles,
+vectors and their arrays, and generated closures. Relative weights varied
+between recordings. The generated forward loop retains a vector of
+pullbacks per step. The backward loop invokes them and accumulates
+gradients with generic arithmetic. A promising Raster optimization is a
+typed tape for fixed-width state, with primitive adjoint accumulators
+and replay of verified, immutable input reads. Keep the generic closure
+path when these properties are unknown.
