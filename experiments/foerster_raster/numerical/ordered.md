@@ -153,3 +153,38 @@ the initial and replayed joint against the sum of both probes for this
 particular model, where all factors are covered. In a general mixed task
 a probe may omit downstream observations. Never substitute it for the
 full log joint without a coverage proof.
+
+## Partial HMC on a mixed application
+
+The `captured` model in `ordered_test.clj` records an asynchronous reading
+with Foerster's existing `deterministic` effect, samples a scalar x, scores
+the reading and then awaits a second task before scoring another observation.
+The application supplies both the resolved model and its argument values.
+
+```clojure
+(require '[org.replikativ.foerster.core :as infer]
+         '[org.replikativ.spindel.core :as sp])
+(def starts (atom 0))
+(def mixed (a/application examples/captured starts -2.0))
+(def move (raster/partial-hmc mixed :x 1100
+                              {:step-size 0.16 :steps 6 :samples :all :burn 100}))
+(let [root (sp/world)]
+  (try
+    (sp/with-world root
+      (sp/value (infer/kernel-infer mixed move 1 {:seed 23}) 120000 ::timeout))
+    (finally
+      (sp/release-world! root)
+      (sp/await-complete root))))
+@starts ;; 1
+```
+
+Compilation happens on first use when the trace supplies the recorded
+input. Only the initial prior and the near observation feed Raster's
+gradient. The full model scores both observations at every replayed
+endpoint. With a standard Normal prior and observations -2 and +2 with
+unit noise, the local density has mean -1 and variance 1/2. The complete
+posterior has mean zero and variance 1/3. The integration test checks
+the latter. This is an experimental single-address kernel. Use a new
+kernel for a different application. An unrecorded await, missing anchor
+or incompatible layout is refused. No speculative read of live FRP state
+or modification to Spindel is required.

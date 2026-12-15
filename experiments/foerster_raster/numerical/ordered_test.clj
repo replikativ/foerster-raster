@@ -11,7 +11,7 @@
             [org.replikativ.spindel.savepoint :as savepoint]
             [org.replikativ.spindel.core :as sp :refer [task]]
             [org.replikativ.foerster.dist :as d]
-            [org.replikativ.foerster.effects :refer [observe sample]]
+            [org.replikativ.foerster.effects :refer [deterministic observe sample]]
             [org.replikativ.foerster.ordered.anf :as anf]
             [org.replikativ.foerster.ordered.numeric :as numeric]
             [org.replikativ.foerster.ordered.residual :as residual]
@@ -240,5 +240,34 @@
         (is (= [:start] @calls)))
       (finally
         (await-op (savepoint/close-op session))
+        (sp/release-world! root)
+        (is (sp/await-complete root 15000 false))))))
+
+(def captured
+  (a/model [counter reading]
+           (let [y (deterministic (sp/await (sp/task (swap! counter inc) reading)) :id :reading)
+                 x (sample (d/normal 0 1) :id :x)]
+             (observe (d/normal x 1) y :id :near)
+             (let [downstream (sp/await (sp/task x))]
+               (observe (d/normal downstream 1) 2.0 :id :far)
+               x))))
+
+(deftest partial-hmc-corrects-for-an-async-likelihood
+  (let [counter (atom 0)
+        app (a/application captured counter -2.0)
+        transition (raster/partial-hmc app :x 1100 {:step-size 0.16 :steps 6 :samples :all :burn 100})
+        root (sp/world)]
+    (try
+      (sp/with-world root
+        (let [measure (sp/value (infer/kernel-infer app transition 1 {:seed 23}) 120000 ::timeout)
+              xs (mapv (comp m/get-value first) (m/get-particles measure))
+              mean (/ (reduce + xs) (count xs))
+              variance (- (/ (reduce + (map #(* % %) xs)) (count xs)) (* mean mean))]
+          (is (= 1 @counter))
+          (is (= 1000 (count xs)))
+          ;; The partial target has mean -1 and variance 1/2.
+          (is (< (abs mean) 0.15))
+          (is (< (abs (- variance (/ 1.0 3))) 0.10))))
+      (finally
         (sp/release-world! root)
         (is (sp/await-complete root 15000 false))))))

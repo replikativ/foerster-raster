@@ -4,6 +4,7 @@
   (:require [foerster-raster.numerical.kernel :as kernel]
             [org.replikativ.foerster.block :as block]
             [org.replikativ.foerster.ordered.numeric :as numeric]
+            [org.replikativ.foerster.ordered.force :as force]
             [org.replikativ.foerster.ordered.regions :as regions]
             [raster.sci.special]))
 
@@ -135,3 +136,9 @@
                    {:kind :ordinary :reason (or (:reason (ex-data e)) :backend)}))
                (dissoc entry :score)))
            (regions/bind application snapshots)))))
+
+(defn partial-hmc
+  "Use a discovered local score for scalar HMC. Inference must run the
+  same application. The original trace retains all observations."
+  [application address iterations options]
+  (force/kernel iterations address (force/prepare application address prepare-series) options))
