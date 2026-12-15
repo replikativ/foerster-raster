@@ -1,0 +1,41 @@
+--- hierarchy.clj
++++ hierarchy.clj
+@@ -61,3 +61,3 @@
+      :data {:panels panels :y (vec (mapcat #(get-in % [:data :y]) prepared)) :group-index groups :lift lifts}
+-     :inputs {:observations packed :ys ys :groups (double-array groups)
++     :inputs {:observations packed :ys ys :groups (long-array groups)
+               :lifts (double-array
+@@ -85,10 +85,4 @@
+         control-values (mapv #(symbol (str "control_" %)) (range p))
+-        derived-bindings (vec (concat
+-                               (mapcat (fn [j] [(nth control-values j) (at :control j)]) (range p))
+-                               (mapcat (fn [group] (mapcat (fn [j]
+-                                                             [(get-in amplitudes [group j])
+-                                                              (list 'raster.math/exp
+-                                                                    (balanced-sum (at :log-amplitude-location j)
+-                                                                                  (mul (at :log-amplitude-scale j) (at :amplitude-z (+ (* group c) j)))))]) (range c))) (range g))
+-                               (mapcat (fn [group] [(nth baselines group) (at :intercept group) (nth noises group) (at :sigma group)]) (range g))))
++        derived-bindings (vec (mapcat (fn [j] [(nth control-values j) (at :control j)]) (range p)))
++        gather (fn [k index] (read-at theta (list '+ (get offsets k) index)))
+         select-group (fn [values group] (reduce (fn [otherwise j] (list 'if (list '= group j) (nth values j) otherwise))
+@@ -103,7 +97,10 @@
+                                                                  (response/lag-coefficient spec (nth lambda j) (get-in powers [j k]) (nth norms j))]) (range l)))) (range c))))
+-        amplitude (fn [group j] (if (integer? group) (get-in amplitudes [group j])
+-                                    (select-group (mapv #(nth % j) amplitudes) group)))
+-        group (list 'long (read-at 'groups i))
+-        sigma (select-group noises group)
+-        mu (apply balanced-sum (select-group baselines group)
++        amplitude (fn [group j]
++                    (list 'raster.math/exp
++                          (balanced-sum (at :log-amplitude-location j)
++                                        (mul (at :log-amplitude-scale j)
++                                             (gather :amplitude-z (list '+ (list '* group c) j))))))
++        group (read-at 'groups i)
++        sigma (gather :sigma group)
++        mu (apply balanced-sum (gather :intercept group)
+                   (concat (for [j (range p)] (mul (nth control-values j) (read-at 'observations (list '+ (list '* (+ (* c l) j) 'cnt) i))))
+@@ -144,3 +141,3 @@
+     {:args ['theta :- '(Array double) 'observations :- '(Array double) 'ys :- '(Array double)
+-            'groups :- '(Array double) 'lifts :- '(Array double) 'experiments :- '(Array double) 'cnt :- 'Long]
++            'groups :- '(Array long) 'lifts :- '(Array double) 'experiments :- '(Array double) 'cnt :- 'Long]
+      :body (list 'let (into bindings derived-bindings) tail)}))

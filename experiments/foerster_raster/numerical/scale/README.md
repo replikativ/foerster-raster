@@ -142,3 +142,43 @@ persistent vectors and object arrays under that helper. Sample counts
 are evidence for locations only. Byte totals in the CSV come from direct
 thread counters. An explicit packed scalar experiment still allocated
 about 898 MB at 100k rows versus 951 MB for the default array layout.
+
+## Follow-up experiment with indexed parameters
+
+[Separate results](geo-gather.csv) use the same two points at all three
+panel sizes. On the 100k input, replacing group selection with integer
+array indices reduced a warm call from 2.916 s to 43.3 ms. The PyMC
+reference took 6.15 ms. Caller allocation fell from 1,094 MB to 94 MB.
+At 1,040 and 10,000 rows the speedups were 21× and 27×. JVM warmup and
+shared CPU load varied across these runs. Avoid extrapolating a single
+speedup. All 41 gradient entries and the score matched the PyMC reference
+at both points for every size. The largest absolute difference from
+the original JVM evaluations was 1.9e-9.
+
+The [experimental patch](geo-gather.patch) uses a long array for panel
+IDs and reads intercept, noise and latent offsets directly. It computes
+the selected amplitude inside the row instead of evaluating every possible
+amplitude and selecting through nested conditionals. Casting the old
+double group column to long inside the loop failed reverse admission
+with ad-unclosed-lifted-read-index. Integer input makes the gather index
+replayable. The two measurements also span Raster's compile-time
+region-copy change d027b6a1. These runs do not separate the individual
+contributions. The patch only tests the synthetic panel case. Other
+consumers of the group buffer, saved layouts, calibration, lift and
+prediction paths need separate verification before any release.
+
+To reproduce from foerster-marketing, use Raster d027b6a1 and the same
+variables as above. Load the modified source only in a fresh JVM and
+keep the checkout and published study inputs unchanged.
+
+```bash
+patch -o "$D/indexed.clj" src/org/replikativ/marketing/hierarchy.clj <"$S/geo-gather.patch"
+printf '(load-file "%s/indexed.clj")\n(load-file "%s/geo.clj")\n' "$D" "$S" >"$D/run.clj"
+clojure -Sdeps "{:deps {org.replikativ/raster {:local/root \"$RASTER\"}}}" \
+  -J-Xmx2g -J-XX:MaxMetaspaceSize=768m -J-XX:ActiveProcessorCount=3 \
+  -J-Xss8m -J--enable-native-access=ALL-UNNAMED -J--add-modules=jdk.incubator.vector \
+  -M:study "$D/run.clj" >"$D/indexed.log"
+(cd "$D" && PYTHONPATH="$S" python3 -B -c 'import report
+for row in report.check("geo", [1040, 10000, 100000], 41, 2, "indexed.log", "pg.log", ["gather"]):
+    print(row)')
+```
