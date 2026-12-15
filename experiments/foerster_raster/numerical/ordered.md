@@ -190,3 +190,37 @@ or incompatible layout is refused. No speculative read of live FRP state
 or modification to Spindel is required.
 
 See [whole-score HMC and live replay](chain.md) for scalar adjoints, numerical chains and the Gen and PyMC comparisons.
+
+## Simulation loops
+
+The `compiled-terminal-recurrence` and `compiled-observation-scan` tests
+exercise two uses of `prepare-series`. The first evaluates the terminal
+likelihood after a state loop. The second scores observations during every
+step and carries the incoming score through the loop. The ordinary task
+retains control of sampling, suspension and replay. The numerical target
+only evaluates supplied coordinates.
+
+```clojure
+(require '[org.replikativ.foerster.ordered.residual :as residual])
+(def dynamics (score/lower (anf/prepare examples/driven-system)))
+(defn bind-data [u y]
+  (residual/specialize-folds dynamics [u y] 100001))
+(def simulator
+  (raster/prepare-series (bind-data [0.1 0.2] [1.0 0.9])))
+(def longer ((:bind simulator) (bind-data [0.1 0.2 0.3] [1.0 0.9 0.7])))
+(let [[score grad] ((:value+grad longer) (double-array [0.78 0.55]))]
+  [score (vec grad)])
+```
+
+A fold segment must have one outer row, one recurrence and at least one
+active coordinate. Its scalar coordinates, outer data, trip count,
+incoming score and input arrays must fit the JVM argument limit of 20.
+Rebinding checks the generated structure and buffer widths. The trip
+count and input values are runtime arguments. A new transition shape
+requires a fresh compilation. A dataset with no iterations can omit the
+scan entirely. The reverse pass is compiled by Raster on CPU.
+
+For a single latent, `simulation-hmc` supplies this derivative to Foerster's
+local HMC kernel. The original trace still determines acceptance. The
+two-coordinate example above exercises the score and its full gradient
+independently of the local HMC kernel.

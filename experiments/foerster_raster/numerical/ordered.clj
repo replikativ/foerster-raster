@@ -5,16 +5,20 @@
             [org.replikativ.foerster.block :as block]
             [org.replikativ.foerster.ordered.numeric :as numeric]
             [org.replikativ.foerster.ordered.force :as force]
+            [org.replikativ.foerster.ordered.residual :as residual]
             [org.replikativ.foerster.ordered.regions :as regions]
             [raster.par]
             [raster.sci.special]))
 
-(defn- emit-term [params cols expr]
+(defn- emit-expr [params column inputs expr]
   (letfn [(emit [[op x y]]
             (case op
               :literal x
               :theta (params x)
-              :column (list 'raster.arrays/aget (cols x) 'i)
+              :column (column x)
+              :fold 'terminal
+              :carry (symbol (str "state" x))
+              :input (list 'raster.arrays/aget (inputs x) 'j)
               :log (list 'Math/log (emit x))
               :softplus (list 'raster.sci.special/log1pexp (emit x))
               :square (list 'let ['z (emit x)] '(raster.numeric/* z z))
@@ -23,6 +27,9 @@
                           :multiply 'raster.numeric/* :divide 'raster.numeric//)
                     (emit x) (emit y))))]
     (emit expr)))
+
+(defn- emit-term [params cols expr]
+  (emit-expr params #(list 'raster.arrays/aget (cols %) 'i) nil expr))
 
 (defn- parameters [dim]
   (mapv #(symbol (str "t" %)) (range dim)))
@@ -108,25 +115,73 @@
         (doseq [i active] (aset g i (double (nth result (inc i)))))
         [(first result) g]))))
 
+(defn- series-layout [{:keys [body addresses size columns folds] :as region}]
+  (if-not (contains? region :folds)
+    (layout region)
+    (do
+      (numeric/verify-folds! region)
+      (let [nodes (filter #(= :fold (first %))
+                          (tree-seq vector? #(filter vector? (rest %)) body))
+            [_ id :as fold] (first nodes)
+            width (count (:columns (get folds id)))]
+        (when-not (and (= 1 size) (= 1 (count nodes)) (= #{id} (set (keys folds))))
+          (throw (ex-info "Expected one fold in a singleton score" {:reason :fold-layout})))
+        (when (> (+ (count addresses) (count columns) width 2) 20)
+          (throw (ex-info "Fold exceeds CPU kernel arity" {:reason :kernel-arity})))
+        [(count addresses) (count columns) body fold width]))))
+
+(defn- compile-fold [build [dim width body [_ id init step out] input-width]]
+  ;; The incoming score is added at the terminal or threaded through a
+  ;; verified additive scan. Neither path lets it drive the dynamics.
+  (let [params (parameters dim)
+        cols (mapv #(symbol (str "c" %)) (range width))
+        inputs (mapv #(symbol (str "x" %)) (range input-width))
+        emit (partial emit-expr params cols inputs)
+        signature (into (into (scalar-args (concat params cols)) '[cnt :- Long initial :- Double])
+                        (mapcat #(vector % :- '(Array double)) inputs))
+        scan? (= :ordered-scan (first body))
+        slots (mapv #(symbol (str "state" %)) (range (dec (count init))))
+        starts (cond-> (mapv emit (rest init)) scan? (assoc out 'initial))
+        recurrence (list 'loop (into '[j 0] (interleave slots starts))
+                         (list 'if '(< j (int cnt))
+                               (list* 'recur '(inc j) (map emit (rest step))) (slots out)))
+        form (list 'raster.core/deftm 'kernel signature :- 'Double
+                   (if scan? recurrence
+                       (list 'let ['terminal recurrence] (list 'raster.numeric/+ 'initial (emit (second body))))))
+        active (vec (sort (coordinate-indices body)))
+        _ (when (empty? active)
+            (throw (ex-info "A fold needs an active coordinate" {:reason :constant-fold})))
+        f (build form active)]
+    (fn [theta s region]
+      (let [{:keys [size columns]} (get (:folds region) id)
+            values (map #(aget ^doubles % 0) (:columns region))
+            result (apply f (concat theta values [size s] columns))
+            g (double-array dim)]
+        (doseq [i active] (aset g i (double (nth result (inc i)))))
+        [(first result) g]))))
+
 (defn- compile-series [build regions scalars?]
-  (let [keys (distinct (map layout regions))
+  (let [keys (distinct (map series-layout regions))
         _ (when (or (empty? keys) (> (count keys) 32) (some #(> (second %) 17) keys))
             (throw (ex-info "Unsupported reduction series" {:reason :kernel-budget})))
         kernels (into {}
-                      (for [[dim width body :as key] keys
+                      (for [[dim width body fold :as key] keys
                             :let [active (when (and scalars? (<= (+ dim width 2) 20)) (vec (sort (coordinate-indices body))))]]
-                        (if (seq active)
-                          [key (scalar-reduction build dim width body active)]
-                          (let [f (build (kernel-form body width true))]
-                            [key (fn [theta size s columns] (apply f theta size s columns))]))))
+                        [key (if fold
+                               (compile-fold build key)
+                               (let [f (if (seq active)
+                                         (scalar-reduction build dim width body active)
+                                         (let [kernel (build (kernel-form body width true))]
+                                           (fn [theta size s columns] (apply kernel theta size s columns))))]
+                                 (fn [theta s region] (f theta (:size region) s (:columns region)))))]))
         bind (fn [segments]
                (let [addresses (:addresses (first segments))
                      dim (count addresses)
-                     steps (mapv (fn [{:keys [size columns] :as region}]
-                                   (let [f (get kernels (layout region))]
+                     steps (mapv (fn [region]
+                                   (let [f (get kernels (series-layout region))]
                                      (when-not (and f (= addresses (:addresses region)))
                                        (throw (ex-info "New numerical layout" {:reason :new-layout})))
-                                     (fn [theta s] (f theta size s columns)))) segments)]
+                                     (fn [theta s] (f theta s region)))) segments)]
                  (when (empty? steps) (throw (ex-info "Empty score" {:reason :empty})))
                  {:addresses addresses
                   :value+grad
@@ -184,6 +239,13 @@
   same application. The original trace retains all observations."
   [application address iterations options]
   (force/kernel iterations address (force/prepare application address prepare-series) options))
+
+(defn simulation-hmc
+  "Use a recurrence as a single-coordinate local force. Acceptance still replays the task."
+  [application address iterations options]
+  (force/kernel iterations address
+                (force/prepare application address residual/specialize-folds prepare-series)
+                options))
 
 (defn- snapshot-region
   [segments]

@@ -313,3 +313,81 @@
             [s g] (value+grad (bind [(row 1) segment]) [2.0 3.0 4.0])]
         (is (== s (+ (* 4 total) (* 4 (inc n)))))
         (is (= g [(* 4.0 (inc n)) 0.0 total]))))))
+
+(def driven-system
+  (a/model [forcing measurements]
+           (let [a (sample (d/normal 0 1) :id :a)
+                 b (sample (d/normal 0 1) :id :b)]
+             (loop [i 0 x 0.0 v 0.5]
+               (if (< i (count forcing))
+                 (let [position (+ (* a x) v)
+                       velocity (+ (* b v) (nth forcing i))]
+                   (observe (d/normal position 0.5) (nth measurements i) :id [:measurement i])
+                   (recur (inc i) position velocity))
+                 x)))))
+
+(defn- series [n]
+  [(mapv #(Math/sin (* 0.05 %)) (range n))
+   (mapv #(Math/cos (* 0.02 %)) (range n))])
+
+(defn- fold-score [model inputs]
+  (residual/specialize-folds (score/lower (anf/prepare model)) inputs 100001))
+
+(defn- driven-reference [[us ys] [a b]]
+  ;; Forward sensitivities, independent of Raster and the IR evaluator.
+  (loop [i 0 x 0.0 v 0.5 xa 0.0 xb 0.0 vb 0.0
+         score (+ (d/logpdf (d/normal 0 1) a) (d/logpdf (d/normal 0 1) b))
+         da (- a) db (- b)]
+    (if (< i (count us))
+      (let [p (+ (* a x) v)
+            pa (+ x (* a xa))
+            pb (+ (* a xb) vb)
+            delta (* 4.0 (- (ys i) p))]
+        (recur (inc i) p (+ (* b v) (us i)) pa pb (+ v (* b vb))
+               (+ score (d/logpdf (d/normal p 0.5) (ys i)))
+               (+ da (* delta pa)) (+ db (* delta pb))))
+      [score [da db]])))
+
+(deftest compiled-observation-scan
+  (let [segments #(fold-score driven-system (series %))
+        compiled (raster/prepare-series (segments 3))
+        q [0.78 0.55]
+        original (value+grad compiled q)]
+    (is (= 3 (:kernel-count compiled)))
+    (doseq [n [0 1 32 4096]
+            :let [regions (segments n)
+                  bound ((:bind compiled) regions)
+                  [expected grad] (driven-reference (series n) q)
+                  [actual g] (value+grad bound q)]]
+      (is (= [:a :b] (:addresses bound)))
+      (is (close? expected actual))
+      (is (every? true? (map close? g grad)))
+      (is (close? actual (reduce + (map #(numeric/interpret % q) regions))))
+      (when (pos? n) (is (= :ordered-scan (first (:body (last regions)))))))
+    (is (= original (value+grad compiled q)))
+    (is (thrown? clojure.lang.ExceptionInfo
+                 ((:bind compiled) (assoc-in (segments 3) [2 :folds 0 :size] 4))))))
+
+(def terminal-system
+  (a/model [forcing]
+           (let [theta (sample (d/normal 0 1) :id :theta)
+                 y (loop [i 0 state 0.0]
+                     (if (< i (count forcing))
+                       (recur (inc i) (+ (* theta state) (nth forcing i)))
+                       state))]
+             (observe (d/normal y 0.5) 1.0 :id :y)
+             theta)))
+
+(deftest compiled-terminal-recurrence
+  (let [plan (score/lower (anf/prepare terminal-system))
+        segments #(residual/specialize-folds plan [%] 10001)
+        compiled (raster/prepare-series (segments [1.0 2.0 3.0]))]
+    (is (= -39.5 (first (second (value+grad compiled [0.5])))))
+    (doseq [n [1 64 10000]
+            :let [xs (first (series n))
+                  bound ((:bind compiled) (segments xs))
+                  eval-score (fn [x] (:joint (score/evaluate plan [xs] {:theta x})))
+                  [v [g]] (value+grad bound [0.75])
+                  fd (/ (- (eval-score 0.750001) (eval-score 0.749999)) 2.0e-6)]]
+      (is (close? v (eval-score 0.75)))
+      (is (< (abs (- g fd)) (* 1e-6 (max 1.0 (abs g))))))))
