@@ -132,6 +132,8 @@ scalar representation currently lacks compiled reverse execution. We keep
 that source adapter isolated until there is a typed input supporting
 ordered reductions, active arguments and compiled pullbacks together.
 
+See the [six-family HMC comparison](ladder-hmc.md) for full-chain timings, allocation profiles and convergence checks.
+
 ## Fixed-step HMC smoke comparison
 
 Run from the Foerster checkout with JDK 25 and a Python environment
