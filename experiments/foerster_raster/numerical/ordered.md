@@ -74,11 +74,52 @@ For nonlinear full scores use the following from the REPL above.
 Initialize the site explicitly, for example with
 `(sample law :id :coefficients :init [0.0 0.0])` inside a task.
 The binding owns the data and coordinate order. The adapter compiles
-one kernel per distinct shape, capped at 32 shapes and 17 columns per
-reduction with a running score. Coordinate reads are invariant in the
-row loop and are bound once outside it. This gives reverse AD scalar
-accumulators and avoids repeated array gradient accumulation. Raster
-can still warn about Object-typed parameters of generated helpers.
+one kernel per distinct layout, capped at 32 kernels and 17 data and
+index columns per reduction with a running score. Loop-invariant coordinate
+reads use scalar accumulators. Raster can still warn about Object-typed
+parameters of generated helpers.
+
+## Indexed reductions and gradient checks
+
+After verification, the adapter numbers coordinate occurrences in each
+scalar expression. When several expressions differ only by coordinate
+IDs and the JVM arity permits it, they share an indexed kernel. The
+binder packs consecutive runs in source order and snapshots their index
+columns. It remaps each distinct coordinate to a local slot. This keeps
+repeated reads aliased and lets the pullback return a gradient only for
+the coordinates that the run reads. Separate runs can reuse code even
+when they cannot be joined without reordering scores. A new layout
+requires a new preparation. Ordered folds retain their own calling
+convention. A backend that parallelizes an additive reduction may round
+differently from the sequential JVM evaluation.
+
+Run the numerical audit from the Foerster ordered compiler checkout with
+JDK 25 and a local Raster checkout. Set RASTER to override its location.
+
+```sh
+mkdir -p target
+python3 experiments/comparison/ladder/fixtures.py target/ordered-inputs.json
+N=../foerster-raster/experiments/foerster_raster/numerical
+FOERSTER=$PWD bash "$N/ordered.sh" -m foerster-raster.numerical.ordered-ladder target/ordered-inputs.json
+```
+
+The runner requires all 18 fixtures. It checks compiled scores against
+ScoreANF and gradients against central differences, one coordinate at a
+time up to 12 dimensions and along three deterministic directions above
+that. The large fixtures also report median microseconds per joint
+evaluation with gradient and calling-thread bytes from the same batch.
+Each measurement uses 70 warmup evaluations followed by nine batches
+of ten. This excludes compilation, binding, sampling and warmup.
+
+The [example run](ordered-ladder-results.edn) used Foerster 1ddd40a,
+Raster cfbf124b, Spindel 0.2.223 and JDK 25. Input SHA-256 was
+`a060e7d52040a9a64ab5a2c9822f8162b8e96e6f2e4cb565bf4d3ad1185b02a2`.
+All 18 score and gradient cases passed. Other JVM tests ran concurrently,
+so use these timings for investigation only. Large Radon has 171 segments
+but needs only two kernels. Tracking and volatility reuse three kernels
+each but alternate layouts over hundreds of segments. Further work should
+measure invocation and gradient allocation separately from arithmetic.
+The numerical adapter does not reconstruct the original model result.
 
 Raster's public compiled reverse path takes a named deftm. Its normalized
 scalar representation currently lacks compiled reverse execution. We keep

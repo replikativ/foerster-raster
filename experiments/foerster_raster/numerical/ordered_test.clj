@@ -353,7 +353,8 @@
         compiled (raster/prepare-series (segments 3))
         q [0.78 0.55]
         original (value+grad compiled q)]
-    (is (= 3 (:kernel-count compiled)))
+    (is (= 2 (:kernel-count compiled)))
+    (is (= 1 (:indexed-kernel-count compiled)))
     (doseq [n [0 1 32 4096]
             :let [regions (segments n)
                   bound ((:bind compiled) regions)
@@ -391,3 +392,47 @@
                   fd (/ (- (eval-score 0.750001) (eval-score 0.749999)) 2.0e-6)]]
       (is (close? v (eval-score 0.75)))
       (is (< (abs (- g fd)) (* 1e-6 (max 1.0 (abs g))))))))
+
+(deftest repeated-index-gradient-and-rebinding
+  (let [addresses (vec (range 65))
+        row (fn [i x]
+              {:addresses addresses :size 1 :columns [(double-array [x])]
+               :body [:ordered-sum [:multiply [:column 0] [:theta i]]]})
+        rows (mapv row addresses (repeat 1.0))
+        compiled (raster/prepare-series rows)
+        bind (:bind compiled)
+        q (mapv double addresses)
+        run (fn [indices] (mapv row indices (repeat 1.0)))]
+    (is (= 1 (:kernel-count compiled) (:indexed-kernel-count compiled)))
+    (is (= [(reduce + q) (vec (repeat 65 1.0))] (value+grad compiled q)))
+    (let [xs (run [64 0 64 0 0])
+          bound (bind xs)]
+      (aset ^doubles (first (:columns (first xs))) 0 900.0)
+      (is (= [128.0 (assoc (vec (repeat 65 0.0)) 0 3.0 64 2.0)] (value+grad bound q))))
+    (is (thrown? clojure.lang.ExceptionInfo (bind (run [0 65]))))
+    (is (thrown? clojure.lang.ExceptionInfo (bind [(first rows) (assoc (last rows) :addresses (vec (reverse addresses)))])))
+    (is (= [(reduce + q) (vec (repeat 65 1.0))] (value+grad compiled q)))))
+
+(def oscillator
+  (a/model [xs]
+           (let [a (sample (d/normal 0 1) :id :a)]
+             (loop [i 0 x 0.2]
+               (if (< i (count xs))
+                 (let [z (Math/tanh (+ (* a x) (nth xs i)))]
+                   (observe (d/log-normal (Math/sin z) (Math/exp (Math/cos a))) 1.2 :id [:y i])
+                   (recur (inc i) z))
+                 x)))))
+
+(deftest nonlinear-observation-scan
+  (let [p (score/lower (anf/prepare oscillator))
+        compile-inputs #(residual/specialize-folds p [%] 1000)
+        compiled (raster/prepare-series (compile-inputs [0.2 -0.5]))]
+    (doseq [xs [[] [1.0] (mapv #(Math/sin %) (range 40))]
+            :let [bound ((:bind compiled) (compile-inputs xs))
+                  reference #(score/joint p [xs] {:a %})]
+            a [-1.2 0.0 0.5 2.1]
+            :let [[value [gradient]] (value+grad bound [a])
+                  h 1.0e-5
+                  fd (/ (- (reference (+ a h)) (reference (- a h))) (* 2 h))]]
+      (is (close? (reference a) value))
+      (is (< (abs (- gradient fd)) 1.0e-6)))))

@@ -1,7 +1,8 @@
 (ns foerster-raster.numerical.ordered
   "Raster CPU adapter for verified Foerster numerical regions. Only the
   operation vocabulary and buffer indices enter code generation."
-  (:require [foerster-raster.numerical.kernel :as kernel]
+  (:require [clojure.walk :as walk]
+            [foerster-raster.numerical.kernel :as kernel]
             [org.replikativ.foerster.block :as block]
             [org.replikativ.foerster.ordered.numeric :as numeric]
             [org.replikativ.foerster.ordered.force :as force]
@@ -19,6 +20,10 @@
               :fold 'terminal
               :carry (symbol (str "state" x))
               :input (list 'raster.arrays/aget (inputs x) 'j)
+              :exp (list 'Math/exp (emit x))
+              :sin (list 'Math/sin (emit x))
+              :cos (list 'Math/cos (emit x))
+              :tanh (list 'Math/tanh (emit x))
               :log (list 'Math/log (emit x))
               :softplus (list 'raster.sci.special/log1pexp (emit x))
               :square (list 'let ['z (emit x)] '(raster.numeric/* z z))
@@ -41,21 +46,28 @@
   (vec (distinct (keep (fn [[op i]] (when (= op :theta) i))
                        (tree-seq vector? #(filter vector? (rest %)) body)))))
 
-(defn- kernel-form [body width carry?]
+(defn- kernel-form [body width carry? indexed?]
   (let [cols (mapv #(symbol (str "c" %)) (range width))
         ;; Coordinate reads are loop-invariant. Give reverse AD scalar
         ;; carries so it scatters to the array once per coordinate.
         indices (coordinate-indices body)
-        params (into {} (map (fn [i] [i (symbol (str "t" i))])) indices)
-        bindings (vec (mapcat (fn [i] [(params i) (list 'raster.arrays/aget 'theta i)]) indices))
+        groups (when indexed? (mapv #(symbol (str "g" %)) indices))
+        params (if indexed?
+                 (fn [i] (list 'raster.arrays/aget 'theta (list 'raster.arrays/aget (groups i) 'i)))
+                 (into {} (map (fn [i] [i (symbol (str "t" i))])) indices))
+        bindings (if indexed? [] (vec (mapcat (fn [i] [(params i) (list 'raster.arrays/aget 'theta i)]) indices)))
         signature (into (cond-> '[theta :- (Array double) cnt :- Long] carry? (into '[initial :- Double]))
-                        (mapcat #(vector % :- '(Array double)) cols))]
+                        (concat (mapcat #(vector % :- '(Array double)) cols)
+                                (mapcat #(vector % :- '(Array long)) groups)))]
     (list 'raster.core/deftm 'kernel signature :- 'Double
-          (list 'let bindings (list 'loop (if carry? '[i 0 s initial] '[i 0 s 0.0])
-                                    (list 'if '(< i (int cnt))
-                                          (list 'let ['term (emit-term params cols (second body))]
-                                                '(recur (inc i) (raster.numeric/+ s term)))
-                                          's))))))
+          (if indexed?
+            (list 'raster.par/reduce 's 'initial 'i 'cnt
+                  (list 'raster.numeric/+ 's (emit-term params cols (second body))))
+            (list 'let bindings (list 'loop (if carry? '[i 0 s initial] '[i 0 s 0.0])
+                                      (list 'if '(< i (int cnt))
+                                            (list 'let ['term (emit-term params cols (second body))]
+                                                  '(recur (inc i) (raster.numeric/+ s term)))
+                                            's)))))))
 
 (defn- layout [region]
   (let [{:keys [columns addresses body]} (numeric/verify! region)]
@@ -70,7 +82,7 @@
   returned addresses on each binding. Values are in natural coordinates."
   [region]
   (let [[dimension width body :as key] (layout region)
-        f (kernel/build-kernel (kernel-form body width false))
+        f (kernel/build-kernel (kernel-form body width false false))
         bind (fn [{:keys [size columns addresses] :as next-region}]
                (when-not (= key (layout next-region))
                  (throw (ex-info "New numerical layout" {:reason :new-layout})))
@@ -160,47 +172,113 @@
         (doseq [i active] (aset g i (double (nth result (inc i)))))
         [(first result) g]))))
 
+(defn- reduction-layout [region]
+  ;; Validate before erasing coordinate identities. The generated gather
+  ;; columns are private snapshots, never accepted from an external region.
+  (let [[dim width body fold :as key] (series-layout region)]
+    (if fold
+      {:region region :key key}
+      (let [slots (volatile! [])
+            template (walk/postwalk
+                      (fn [node]
+                        (if (and (vector? node) (= :theta (first node)))
+                          [:theta (dec (count (vswap! slots conj (second node))))]
+                          node)) body)]
+        (cond-> {:region region :key key}
+          (and (seq @slots) (<= (+ width (count @slots)) 17))
+          (assoc :template [dim width template nil nil :indexed] :slots @slots))))))
+
+(defn- indexed-templates [layouts]
+  (into #{} (keep (fn [[template xs]]
+                    (when (and template (next (distinct (map :key xs)))) template)))
+        (group-by :template layouts)))
+
+(defn- pack-run [run]
+  (let [{:keys [template slots]} (first run)
+        width (second template)
+        n (reduce + (map #(get-in % [:region :size]) run))]
+    (when (> n Integer/MAX_VALUE)
+      (throw (ex-info "Index buffer exceeds JVM array size" {:reason :kernel-budget})))
+    ;; Only the coordinates read by this run need a local gradient.
+    ;; Preserve aliasing by assigning one local slot per distinct coordinate.
+    (let [coords (vec (distinct (mapcat :slots run)))
+          local (zipmap coords (range))
+          data (vec (repeatedly width #(double-array n)))
+          groups (vec (repeatedly (count slots) #(long-array n)))]
+      (reduce (fn [offset {:keys [slots] {:keys [size columns]} :region}]
+                (dotimes [i width]
+                  (System/arraycopy (columns i) 0 (data i) offset size))
+                (dotimes [i (count slots)]
+                  (java.util.Arrays/fill ^longs (groups i) (int offset) (int (+ offset size)) (long (local (slots i)))))
+                (+ offset size)) 0 run)
+      {:columns (into data groups) :size n :scatter (int-array coords)})))
+
+(defn- execution-key [indexed {:keys [template key]}]
+  (if (contains? indexed template) template key))
+
+(defn- compile-step [build scalars? fold-builder [dim width body fold _ indexed? :as key]]
+  (if fold
+    (fold-builder build key)
+    (let [active (when (and scalars? (not indexed?) (<= (+ dim width 2) 20))
+                   (vec (sort (coordinate-indices body))))
+          f (if (seq active)
+              (scalar-reduction build dim width body active)
+              (let [kernel (build (kernel-form body width true indexed?))]
+                (fn [theta size s columns] (apply kernel theta size s columns))))]
+      (fn [theta s region] (f theta (:size region) s (:columns region))))))
+
+(defn- bind-step [f region ^ints scatter]
+  (fn [^doubles theta s ^doubles grad]
+    (let [n (if scatter (alength scatter) (alength theta))
+          x (if scatter
+              (let [local (double-array n)]
+                (dotimes [i n] (aset local i (aget theta (aget scatter i))))
+                local)
+              theta)
+          [v g] (f x s region)]
+      (when-not (= n (count g))
+        (throw (ex-info "Invalid gradient" {:reason :dimension})))
+      (dotimes [i n]
+        (let [j (if scatter (aget scatter i) i)]
+          (aset grad j (+ (aget grad j) (double (nth g i))))))
+      v)))
+
+(defn- bind-series [layouts kernels indexed]
+  (let [addresses (get-in (first layouts) [:region :addresses])
+        dim (count addresses)
+        key-of (partial execution-key indexed)
+        bind-run (fn [run]
+                   (let [key (key-of (first run))
+                         f (get kernels key)]
+                     (when-not (and f (every? #(= addresses (get-in % [:region :addresses])) run))
+                       (throw (ex-info "New numerical layout" {:reason :new-layout})))
+                     (if (indexed key)
+                       (let [packed (pack-run run)] [(bind-step f packed (:scatter packed))])
+                       (map #(bind-step f (:region %) nil) run))))
+        steps (into [] (mapcat bind-run) (partition-by key-of layouts))]
+    (when (empty? steps) (throw (ex-info "Empty score" {:reason :empty})))
+    {:addresses addresses
+     :value+grad
+     (fn [^doubles theta]
+       (when-not (= dim (alength theta))
+         (throw (ex-info "Wrong parameter count" {:reason :dimension})))
+       (let [grad (double-array dim)
+             score (reduce (fn [s step] (step theta s grad)) 0.0 steps)]
+         (when-not (and (Double/isFinite (double score))
+                        (every? #(Double/isFinite (double %)) grad))
+           (throw (ex-info "Invalid numerical evaluation" {:reason :numerical-range})))
+         [score grad]))}))
+
 (defn- compile-series [build regions scalars? fold-builder]
-  (let [keys (distinct (map series-layout regions))
-        _ (when (or (empty? keys) (> (count keys) 32) (some #(> (second %) 17) keys))
-            (throw (ex-info "Unsupported reduction series" {:reason :kernel-budget})))
-        kernels (into {}
-                      (for [[dim width body fold :as key] keys
-                            :let [active (when (and scalars? (<= (+ dim width 2) 20)) (vec (sort (coordinate-indices body))))]]
-                        [key (if fold
-                               (fold-builder build key)
-                               (let [f (if (seq active)
-                                         (scalar-reduction build dim width body active)
-                                         (let [kernel (build (kernel-form body width true))]
-                                           (fn [theta size s columns] (apply kernel theta size s columns))))]
-                                 (fn [theta s region] (f theta (:size region) s (:columns region)))))]))
-        bind (fn [segments]
-               (let [addresses (:addresses (first segments))
-                     dim (count addresses)
-                     steps (mapv (fn [region]
-                                   (let [f (get kernels (series-layout region))]
-                                     (when-not (and f (= addresses (:addresses region)))
-                                       (throw (ex-info "New numerical layout" {:reason :new-layout})))
-                                     (fn [theta s] (f theta s region)))) segments)]
-                 (when (empty? steps) (throw (ex-info "Empty score" {:reason :empty})))
-                 {:addresses addresses
-                  :value+grad
-                  (fn [^doubles theta]
-                    (when-not (= dim (alength theta))
-                      (throw (ex-info "Wrong parameter count" {:reason :dimension})))
-                    (let [grad (double-array dim)
-                          score (reduce (fn [s step]
-                                          (let [[v g] (step theta s)]
-                                            (when-not (= dim (count g))
-                                              (throw (ex-info "Invalid gradient" {:reason :dimension})))
-                                            (dotimes [j dim]
-                                              (aset grad j (+ (aget grad j) (double (nth g j)))))
-                                            v)) 0.0 steps)]
-                      (when-not (and (Double/isFinite (double score))
-                                     (every? #(Double/isFinite (double %)) grad))
-                        (throw (ex-info "Invalid numerical evaluation" {:reason :numerical-range})))
-                      [score grad]))}))]
-    (assoc (bind regions) :bind bind :kernel-count (count kernels))))
+  (let [layouts (mapv reduction-layout regions)
+        indexed (indexed-templates layouts)
+        keys (distinct (map (partial execution-key indexed) layouts))]
+    (when (or (empty? keys) (> (count keys) 32) (some #(> (second %) 17) keys))
+      (throw (ex-info "Unsupported reduction series" {:reason :kernel-budget})))
+    (let [kernels (into {} (map (fn [k] [k (compile-step build scalars? fold-builder k)])) keys)]
+      (assoc (bind-series layouts kernels indexed)
+             :bind #(bind-series (mapv reduction-layout %) kernels indexed)
+             :kernel-count (count kernels) :indexed-kernel-count (count indexed)))))
 
 (defn prepare-series
   "Compile distinct reduction shapes once. Each reduction starts at the

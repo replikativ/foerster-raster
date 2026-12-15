@@ -1,0 +1,20 @@
+[
+ {:model "radon", :size "small", :dimension 4, :segments 7, :kernels 2, :indexed 2, :directions 4}
+ {:model "volatility", :size "small", :dimension 8, :segments 16, :kernels 3, :indexed 2, :directions 8}
+ {:model "golf", :size "small", :dimension 2, :segments 3, :kernels 2, :indexed 1, :directions 2}
+ {:model "tracking", :size "small", :dimension 8, :segments 15, :kernels 3, :indexed 2, :directions 8}
+ {:model "decay", :size "small", :dimension 1, :segments 2, :kernels 2, :indexed 0, :directions 1}
+ {:model "counts", :size "small", :dimension 1, :segments 9, :kernels 3, :indexed 0, :directions 1}
+ {:model "radon", :size "medium", :dimension 21, :segments 41, :kernels 2, :indexed 2, :directions 3}
+ {:model "volatility", :size "medium", :dimension 48, :segments 96, :kernels 3, :indexed 2, :directions 3}
+ {:model "golf", :size "medium", :dimension 2, :segments 3, :kernels 2, :indexed 1, :directions 2}
+ {:model "tracking", :size "medium", :dimension 48, :segments 87, :kernels 3, :indexed 2, :directions 3}
+ {:model "decay", :size "medium", :dimension 1, :segments 2, :kernels 2, :indexed 0, :directions 1}
+ {:model "counts", :size "medium", :dimension 1, :segments 28, :kernels 3, :indexed 0, :directions 1}
+ {:indexed 2, :kernels 2, :median-us 999.7826, :directions 3, :segments 171, :size "large", :thread-bytes 1415338, :dimension 86, :model "radon"}
+ {:indexed 2, :kernels 3, :median-us 835.9508, :directions 3, :segments 512, :size "large", :thread-bytes 672906, :dimension 256, :model "volatility"}
+ {:indexed 1, :kernels 2, :median-us 1329.3918, :directions 2, :segments 3, :size "large", :thread-bytes 1121458, :dimension 2, :model "golf"}
+ {:indexed 2, :kernels 3, :median-us 674.6281, :directions 3, :segments 461, :size "large", :thread-bytes 691682, :dimension 256, :model "tracking"}
+ {:indexed 0, :kernels 2, :median-us 364.0439, :directions 1, :segments 2, :size "large", :thread-bytes 400002, :dimension 1, :model "decay"}
+ {:indexed 0, :kernels 3, :median-us 860.8007, :directions 1, :segments 128, :size "large", :thread-bytes 556492, :dimension 1, :model "counts"}
+]
