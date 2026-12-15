@@ -3,6 +3,7 @@ from unittest.mock import patch
 
 import numpy as np
 import warmup_report as report
+import shortlist_report as shortlist
 
 
 class Audit(unittest.TestCase):
@@ -20,6 +21,21 @@ class Audit(unittest.TestCase):
         for case in ("curved", "wells"):
             moments = report.reference(case)
             np.testing.assert_allclose(moments[[0, 4, 5]], [0, 0, 0.5], atol=1e-10)
+
+    def test_shortlist(self):
+        rows = [dict(model="weak", seed=seed, method=m, screen=i,
+                     confirm=6-i if i >= 4 else "", selected=str(i == 4).lower(),
+                     cost=1, seconds=2, calls=1201 if m == "joint" else 2401,
+                     x=",".join(map(str, np.random.default_rng(seed).normal(size=1000))),
+                     z=",".join(map(str, np.random.default_rng(seed+9).normal(size=1000))))
+                for i, m in enumerate(shortlist.ARMS, 1) for seed in shortlist.SEEDS]
+        with patch.dict(report.CASES, {"weak": report.CASES["weak"]}, clear=True):
+            self.assertEqual(len(list(shortlist.report(rows))), 5)
+            for change in (dict(calls=2401), dict(confirm=""), dict(selected="true"),
+                           dict(screen=0), dict(cost=2), dict(seconds="nan")):
+                with self.subTest(change=change), self.assertRaises(ValueError):
+                    list(shortlist.report([dict(r, **change) if r["method"] == "joint" else r
+                                           for r in rows]))
 
     def test_audit(self):
         rows = [dict(model="weak", seed=seed, method=method, pilot_score=score,

@@ -74,19 +74,22 @@
                (when-not (sp/await-complete root 15000 false)
                  (throw (ex-info "World cleanup" {})))))
         seconds (/ (- (System/nanoTime) start) 1.0e9)]
-    (when-not (and (= 1 @starts) (= (inc (* 2 (+ burn draws))) @calls) (= draws (count xs)))
+    (when-not (and (= 1 @starts) (= (inc (* (or (::proposals kernel) 2) (+ burn draws))) @calls) (= draws (count xs)))
       (throw (ex-info "Replay counts" {:starts @starts :calls @calls :draws (count xs)})))
     {:draws xs :seconds seconds :calls @calls}))
 
-(defn run [path]
+(defn fixtures []
   (let [binder (atom nil)
         backend (fn [segments]
                   (if-let [bind @binder]
                     (assoc (bind segments) :bind bind)
                     (let [compiled (raster/prepare-series segments)]
                       (reset! binder (:bind compiled))
-                      compiled)))
-        fixtures (mapv #(fixture backend %) scenarios)
+                      compiled)))]
+    (mapv #(fixture backend %) scenarios)))
+
+(defn run [path]
+  (let [fixtures (fixtures)
         first-case (first fixtures)]
     (doseq [i (range 2) [_ kernel] (:candidates first-case)]
       (chain first-case 100 350 kernel (+ 10 i)))

@@ -60,3 +60,45 @@ and 4,000 retained draws per chain. Both passed. This checks longer
 sampling without retuning or establishing which alternative would win.
 Pilot cost and weak mixing on ridges argue for testing joint proposals
 and smaller pilot budgets before enabling automatic selection.
+
+## Two-stage screening with a joint walk
+
+Use the same environment and working directory as above.
+
+```sh
+bash "$N/ordered.sh" -m foerster-raster.numerical.shortlist-bench
+python -B "$N/shortlist_report.py" target/shortlist.tsv
+bash "$N/ordered.sh" -e "(require '[foerster-raster.numerical.shortlist-bench :as b]) (b/followup) (shutdown-agents)"
+python -B "$N/shortlist_report.py" target/shortlist-followup.tsv followup
+```
+
+Two larger-walk chains (seeds 41–42, 64 burn-in and 128 retained pilot
+sweeps each) fit a fixed covariance with 5% diagonal shrinkage and
+2.38²/2 scaling. The joint candidate draws one centered Gaussian increment
+per iteration and uses the same draw for both sites in a single replay.
+This is a custom kernel for this specific fixed address set. Its symmetry
+argument requires both sites to be reached and updated. The simulator
+runs 1,201 times per evaluation chain for this kernel and 2,401 times
+for each of the four coordinate kernels.
+
+Screen all five on seeds 43–44 (48 burn-in, 96 draws, batch size 8).
+Re-evaluate the best two on seeds 45–46 (64 burn-in, 192 draws, batch
+size 16). Freeze the winner and evaluate each candidate on seeds
+1001–1004 with the original evaluation lengths. Pilot time includes
+training and both rounds of chain execution. The algorithm spends 2,848
+pilot sweeps per case versus 6,656 previously. Work per sweep differs.
+Wall times across separate runs also reflect machine load and JVM state.
+
+[Results](shortlist-results.csv) show the joint walk leading on the
+ridge at 204 ESS/s versus 64 for the fastest coordinate candidate.
+All five missed diagnostics on this ridge at the short budget. Only
+the weak and shifted winners cleared every screen. On the curve the
+confirmation round favored the joint walk over six-step HMC, which
+subsequently passed at 234 ESS/s. On the two-well model six-step HMC
+was eliminated early despite passing the held-out checks.
+
+[Longer runs](shortlist-followup.csv) repeat the three flagged winners
+with the recorded covariance matrices or walk scale. Use seeds 1101–1104
+with 500 burn-in and 4,000 retained sweeps. All three passed. These are
+new draws with no further selection. They do not rank the other kernels
+at the longer budget. Keep convergence checks separate from selection.

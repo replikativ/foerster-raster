@@ -99,25 +99,28 @@ def summarize(runs):
             yield r
 
 
-def followup(rows):
+def followup(rows, choices=None, seeds=range(901, 905)):
+    if choices is None:
+        choices = {"ridge": "small", "curved": "small"}
     data = {}
     for row in rows:
         key = row["model"], int(row["seed"])
-        if key in data or row["method"] != "small" or int(row["calls"]) != 9001:
+        calls = 4501 if row["method"] == "joint" else 9001
+        if key in data or row["method"] != choices.get(key[0]) or int(row["calls"]) != calls:
             raise ValueError("Invalid follow-up run")
         draws = np.array([row[k].split(",") for k in ("x", "z")], dtype=float)
         t = float(row["seconds"])
         if draws.shape != (2, 4000) or not np.isfinite(draws).all() or not 0 < t < np.inf:
             raise ValueError("Invalid follow-up draws or time")
         data[key] = t, draws
-    cases, seeds = ["ridge", "curved"], range(901, 905)
+    cases = list(choices)
     if set(data) != set(itertools.product(cases, seeds)):
         raise ValueError("Missing or unexpected follow-up runs")
     for case in cases:
         runs = [data[case, i] for i in seeds]
         x, z = np.stack([r[1] for r in runs], axis=1)
         seconds = sum(t for t, _ in runs)
-        yield dict(model=case, method="small", seconds=seconds,
+        yield dict(model=case, method=choices[case], seconds=seconds,
                    **diagnostics(x, z, reference(case), seconds))
 
 
