@@ -160,7 +160,7 @@
         (doseq [i active] (aset g i (double (nth result (inc i)))))
         [(first result) g]))))
 
-(defn- compile-series [build regions scalars?]
+(defn- compile-series [build regions scalars? fold-builder]
   (let [keys (distinct (map series-layout regions))
         _ (when (or (empty? keys) (> (count keys) 32) (some #(> (second %) 17) keys))
             (throw (ex-info "Unsupported reduction series" {:reason :kernel-budget})))
@@ -168,7 +168,7 @@
                       (for [[dim width body fold :as key] keys
                             :let [active (when (and scalars? (<= (+ dim width 2) 20)) (vec (sort (coordinate-indices body))))]]
                         [key (if fold
-                               (compile-fold build key)
+                               (fold-builder build key)
                                (let [f (if (seq active)
                                          (scalar-reduction build dim width body active)
                                          (let [kernel (build (kernel-form body width true))]
@@ -206,14 +206,14 @@
   "Compile distinct reduction shapes once. Each reduction starts at the
   preceding score. Their pullbacks add because the carry is additive."
   [regions]
-  (compile-series kernel/build-kernel regions false))
+  (compile-series kernel/build-kernel regions false compile-fold))
 
 (defn prepare-scalar-series
   "Opt into additive reductions with scalar adjoints where arity permits.
   Parallel schedules may reassociate the sum. Preserve
   the array backend for wider layouts and keep data columns rebindable."
   [regions]
-  (compile-series kernel/build-kernel regions true))
+  (compile-series kernel/build-kernel regions true compile-fold))
 
 (defn inspect
   "Compile local score probes for a concrete mixed model application.
@@ -227,7 +227,7 @@
      (mapv (fn [{:keys [kind segments] :as entry}]
              (if (= :numerical kind)
                (try
-                 (let [{:keys [value+grad addresses]} (compile-series build segments false)]
+                 (let [{:keys [value+grad addresses]} (compile-series build segments false compile-fold)]
                    {:kind :probe :addresses addresses :value+grad value+grad})
                  (catch clojure.lang.ExceptionInfo e
                    {:kind :ordinary :reason (or (:reason (ex-data e)) :backend)}))

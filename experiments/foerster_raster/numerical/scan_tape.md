@@ -1,0 +1,52 @@
+# Primitive residuals for ordered scans
+
+Run from foerster-raster with the local ordered IR checkout available.
+
+```sh
+bash experiments/foerster_raster/numerical/ordered.sh -m foerster-raster.numerical.scan-tape-bench
+```
+
+This is an opt-in experiment. The regular adapter still asks Raster to
+differentiate a loop. Here the adapter uses the same verified scan layout
+and prior kernels but generates a pair of JVM loops from scalar operations.
+It instantiates Raster's scalar gradient templates, walks their bindings
+backward from the state and parameter gradients, and saves each required
+per-step value in a separate double array. Parameters remain available
+throughout. The backward loop accumulates scalar adjoints. There is no
+replay of the simulator, input reads, random choices or handler code.
+
+For the driven system, the saved values are the old position and velocity,
+the standardized residual and its divisor. These cost 32 bytes per step.
+This still grows linearly with trajectory length. Each invocation owns its
+arrays. An empty trajectory omits the scan and only evaluates the priors.
+
+The benchmark checks both full scores and gradients against independent
+forward sensitivities at six lengths and four parameter settings. A second
+scan exercises a nonlinear denominator, log and an unused coordinate
+against the interpreter and central differences. The timing includes both
+priors and the scan, excludes compilation and binding, warms each backend
+500 times per length, then alternates their order over 21 batches of 20.
+Allocation counts cover the calling thread only. Short runs are especially
+sensitive to JIT compilation. This measures joint evaluation, not sampling.
+
+## Boundary for production
+
+Keep this emitter experimental. It assumes fixed-width dense doubles,
+constant initial conditions, finite intermediates and the stock scalar
+templates. It does not support softplus, arbitrary exits, parameterized
+initial conditions or missing cotangents. In particular, a zero adjoint
+times an infinite partial can produce NaN even when an unused derivative
+should be absent. The experiment changes loop lowering, scalar dispatch
+and residual storage together. It cannot attribute the speedup to tape
+storage alone.
+
+A production pass belongs in Raster after activity analysis and before
+closure materialization. Represent the step as one simultaneous state
+transition with a vector cotangent. Derive residuals by liveness on the
+typed pullback, preserve inactive paths and project parameter gradients
+once. Check trip count, exit, mutation, alias and type evidence before
+selecting storage. Keep the existing pullback whenever proof is missing.
+Foerster supplies verified region semantics and ordering. Spindel retains
+control over every suspension and effect outside those regions.
+
+The paired run in [scan-tape-results.csv](scan-tape-results.csv) used JDK 25, Raster 26e3a571 and Foerster 5338dfa.
