@@ -6,6 +6,9 @@
             [org.replikativ.foerster.core :as infer]
             [org.replikativ.foerster.moves.kernel :as k]
             [org.replikativ.foerster.measure :as m]
+            [org.replikativ.foerster.runtime.async :as async]
+            [org.replikativ.foerster.runtime.trace :as trace]
+            [org.replikativ.spindel.savepoint :as savepoint]
             [org.replikativ.spindel.core :as sp :refer [task]]
             [org.replikativ.foerster.dist :as d]
             [org.replikativ.foerster.effects :refer [observe sample]]
@@ -170,3 +173,72 @@
           (let [fd (/ (- (reference (update v j + h))
                          (reference (update v j - h))) (* 2 h))]
             (is (< (abs (- (nth g j) fd)) 1.0e-6))))))))
+
+(def suspended
+  (a/model [calls ys]
+           (sp/await (sp/task (swap! calls conj :start)))
+           (let [x (sample (d/normal 0 1) :id :x)]
+             (loop [i 0]
+               (when (< i (count ys))
+                 (observe (d/normal x 2) (nth ys i) :id [:y i])
+                 (recur (inc i))))
+             (sp/await (sp/task (swap! calls conj :middle)))
+             (let [z (sample (d/normal 0 2) :id :z)]
+               (observe (d/normal z 1) 0.75 :id :last)
+               (sp/await (sp/task (swap! calls conj :end) [x z]))))))
+
+(defn- await-op [op]
+  (let [p (promise)]
+    ((async/op-of op) #(deliver p [:ok %]) #(deliver p [:error %]))
+    (let [[k v] (deref p 15000 [:timeout nil])]
+      (case k :ok v :error (throw v) :timeout (throw (ex-info "Trace timed out" {}))))))
+
+(deftest automatic-probes-agree-with-replay
+  (let [calls (atom [])
+        app (a/application suspended calls [1.0 2.0])
+        builds (atom 0)
+        build kernel/build-kernel
+        probes (with-redefs [kernel/build-kernel (fn [form] (swap! builds inc) (build form))]
+                 (raster/inspect app))
+        [left right] (filter #(= :probe (:kind %)) probes)
+        root (sp/world)
+        session (savepoint/open! root {:seed [13 37]})]
+    (try
+      (is (= [:boundary :probe :boundary :probe :boundary] (mapv :kind probes)))
+      (is (= [[:x] [:z]] (mapv :addresses [left right])))
+      (is (= 2 @builds))
+      (is (empty? @calls))
+      (let [initial (await-op (trace/run session app (trace/policy {:init? true}) {:anchor? trace/anchor?}))
+            move (trace/policy {:keep? true :constraints {:x 0.25}})
+            replay (await-op (trace/reexecute initial #{:x} move {::trace/inline-observations? true}))]
+        (is (= [:start :middle :end :middle :end] @calls))
+        (is (= 0.25 (first (:trace/result replay))))
+        (doseq [t [initial replay]]
+          (is (nil? (:trace/error t)))
+          (is (= [:x [:y 0] [:y 1] :z :last] (mapv :address (trace/entries t))))
+          (let [[x z] (:trace/result t)
+                [a [da]] (value+grad left [x])
+                [b [db]] (value+grad right [z])]
+            (is (close? (+ a b) (trace/log-joint t)))
+            (is (close? da (- 0.75 (* 1.5 x))))
+            (is (close? db (- 0.75 (* 1.25 z)))))))
+      (finally
+        (await-op (savepoint/close-op session))
+        (sp/release-world! root)
+        (is (sp/await-complete root 15000 false))))))
+
+(deftest mixed-task-can-stop-at-observation
+  (let [calls (atom [])
+        app (a/application suspended calls [1.0 2.0])
+        root (sp/world)
+        session (savepoint/open! root {:seed [13 37]})]
+    (try
+      (let [partial (await-op (trace/run session app (trace/policy {:init? true})
+                                         {:anchor? trace/anchor?
+                                          :until #(= [:y 0] (:savepoint/address %))}))]
+        (is (= [:y 0] (get-in partial [:trace/pending :savepoint/address])))
+        (is (= [:start] @calls)))
+      (finally
+        (await-op (savepoint/close-op session))
+        (sp/release-world! root)
+        (is (sp/await-complete root 15000 false))))))

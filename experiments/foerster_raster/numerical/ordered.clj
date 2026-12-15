@@ -4,6 +4,7 @@
   (:require [foerster-raster.numerical.kernel :as kernel]
             [org.replikativ.foerster.block :as block]
             [org.replikativ.foerster.ordered.numeric :as numeric]
+            [org.replikativ.foerster.ordered.regions :as regions]
             [raster.sci.special]))
 
 (defn- kernel-form [body width carry?]
@@ -76,15 +77,12 @@
                  :value+grad (fn [theta _] (value+grad theta))})
    nil))
 
-(defn prepare-series
-  "Compile distinct reduction shapes once. Each reduction starts at the
-  preceding score. Their pullbacks add because the carry is additive."
-  [regions]
+(defn- compile-series [build regions]
   (let [keys (distinct (map layout regions))
         _ (when (or (empty? keys) (> (count keys) 32) (some #(> (second %) 17) keys))
             (throw (ex-info "Unsupported reduction series" {:reason :kernel-budget})))
         kernels (into {} (map (fn [[_ width body :as key]]
-                                [key (kernel/build-kernel (kernel-form body width true))])) keys)
+                                [key (build (kernel-form body width true))])) keys)
         bind (fn [segments]
                (let [addresses (:addresses (first segments))
                      dim (count addresses)
@@ -112,3 +110,28 @@
                         (throw (ex-info "Invalid numerical evaluation" {:reason :numerical-range})))
                       [score grad]))}))]
     (assoc (bind regions) :bind bind :kernel-count (count kernels))))
+
+(defn prepare-series
+  "Compile distinct reduction shapes once. Each reduction starts at the
+  preceding score. Their pullbacks add because the carry is additive."
+  [regions]
+  (compile-series kernel/build-kernel regions))
+
+(defn inspect
+  "Compile local score probes for a concrete mixed model application.
+  No call to the application, no trace transformation. Probe gradients
+  omit factors outside their region and are not full conditional targets."
+  ([application] (inspect application {}))
+  ([application snapshots]
+   ;; The cache holds only generated code. Every region binds its own
+   ;; columns and addresses. There is no cross-model or process cache.
+   (let [build (memoize kernel/build-kernel)]
+     (mapv (fn [{:keys [kind segments] :as entry}]
+             (if (= :numerical kind)
+               (try
+                 (let [{:keys [value+grad addresses]} (compile-series build segments)]
+                   {:kind :probe :addresses addresses :value+grad value+grad})
+                 (catch clojure.lang.ExceptionInfo e
+                   {:kind :ordinary :reason (or (:reason (ex-data e)) :backend)}))
+               (dissoc entry :score)))
+           (regions/bind application snapshots)))))

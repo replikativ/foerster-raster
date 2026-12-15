@@ -125,3 +125,31 @@ Before hoisting the invariant reads the same Foerster run took 341 and
 execution samples included Raster dispatch. This result concerns the
 specific CPU backend and target. It does not measure GPU performance,
 default samplers, adaptation or automatic handling of arbitrary FRP code.
+
+## Inspecting a mixed task
+
+Use the REPL setup above. The test model has two numerical regions
+separated by an awaited task. An atom records the asynchronous effects.
+
+```clojure
+(require '[org.replikativ.foerster.analysis :as a])
+(def events (atom []))
+(def app (a/application examples/suspended events [1.0 2.0]))
+(def inspection (raster/inspect app))
+(mapv :kind inspection)
+;; [:boundary :probe :boundary :probe :boundary]
+@events ;; []
+(def left (second inspection))
+(:addresses left) ;; [:x]
+(let [[score gradient] ((:value+grad left) (double-array [0.25]))]
+  [score (vec gradient)]) ;; gradient [0.375]
+```
+
+This is an opt-in diagnostic. Each probe scores its own terms at supplied
+coordinates. The original application can still be passed to Foerster.
+The compiler shares equal generated forms within one inspection, while
+each binding retains its own columns and coordinate names. The test checks
+the initial and replayed joint against the sum of both probes for this
+particular model, where all factors are covered. In a general mixed task
+a probe may omit downstream observations. Never substitute it for the
+full log joint without a coverage proof.
