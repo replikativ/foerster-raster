@@ -2,7 +2,7 @@
   "Experimental Raster CPU consumer. Only the closed numerical vocabulary
   reaches the compiler. Foerster supplies the reference score and validates exceptional inputs."
   (:require [org.replikativ.foerster.inference.numerical :as numerical]
-            [raster.ad.reverse :as rev]
+            [foerster-raster.numerical.kernel :refer [build-kernel]]
             [raster.arrays]
             [raster.core]
             [raster.numeric]
@@ -53,21 +53,6 @@
                                  's)))
          :conditional? conditional?
          :args (into [(count sites)] (map last params))}))))
-
-(defn- build-kernel [form]
-  ;; Compiled reverse AD currently requires a named deftm. Keep the
-  ;; generated Vars out of caller namespaces, even on a compiler error.
-  (let [name (gensym "foerster_raster.generated.kernel")]
-    (try
-      (binding [*ns* (create-ns name)]
-        (clojure.core/refer 'clojure.core)
-        (eval form)
-        (let [f (rev/value+grad (ns-resolve *ns* 'kernel) :wrt [0] :compile? true)]
-          (when-not (::rev/compiled? (meta f))
-            (throw (ex-info "Raster declined compiled reverse AD"
-                            {:reason :uncompiled :failure (::rev/compile-failure (meta f))})))
-          f))
-      (finally (remove-ns name)))))
 
 (defn backend
   "Compile only closed batches. Rebinding never captures the first dataset."
