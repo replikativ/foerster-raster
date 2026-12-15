@@ -39,7 +39,7 @@
                  (observe (d/normal f sd) y :id :remote)
                  [x z])))))
 
-(defn- walk [address scale]
+(defn walk [address scale]
   (let [draw (proposal/random-walk scale)]
     (k/kernel 1 (fn [t context]
                   (trace/mh-step t (assoc context :propose draw

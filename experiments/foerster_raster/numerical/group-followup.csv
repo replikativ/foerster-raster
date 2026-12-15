@@ -1,0 +1,3 @@
+model,method,seconds,fit,bulk,tail,rhat,max_mcse_error,status,ess_s,including_fit
+hierarchy,joint,16.401277,5.104238,1787.124936,2539.014399,1.00391,2.571037,ok,108.962548,83.100776
+shell,joint,26.429955,6.537091,984.778745,1695.283858,1.009998,2.638501,ok,37.259948,29.87161
