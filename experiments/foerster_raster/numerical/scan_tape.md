@@ -50,3 +50,39 @@ Foerster supplies verified region semantics and ordering. Spindel retains
 control over every suspension and effect outside those regions.
 
 The paired run in [scan-tape-results.csv](scan-tape-results.csv) used JDK 25, Raster 26e3a571 and Foerster 5338dfa.
+
+## Constraints for the Raster AD cleanup
+
+Two source AD experiments separate forward sharing from reverse fusion.
+The first invariant is observable even for a loop whose score is otherwise
+unchanged. With two active carries and one shared counter increment, two
+iterations must give two increments. At x = 2, starting both carries at x
+and adding x times the incremented counter to each yields value 16 and
+derivative 8. Running the prelude once per active carry gives 24 and 12.
+Keep one checked forward region and project its outputs separately when
+the existing parameter addition order is required.
+
+The experimental joint pullback (local Raster commit d601a4ce) passed the
+driven simulator checks during development, but failed Raster's
+`residual-condition-projection-does-not-change-adjoint-fold-order` test.
+The nested step contributes +1e16 and -1e16 to a parameter that already
+has an adjoint of 1. Adding those contributions in order loses the 1.
+Combining them before adding to the incoming adjoint retains it. Both
+expressions agree over real numbers. Raster's existing order requires
+the first answer. An ordinary relative tolerance on well-conditioned
+simulations will miss this change.
+
+For a typed implementation, evaluate the state transition once and
+make the incoming parameter adjoints available to the reverse sweep.
+Preserve the ordered contribution sequence across nested steps, including
+shared intermediate values. Test the existing cancellation case before
+admitting any fused schedule. Separately test a zero-trip loop, repeated
+pullback seeds, an input overwritten after the forward pass, two results
+aliasing one value, and a terminal expression with observable effects.
+
+For Foerster, track three separate outcomes on held-out model families.
+Check ordered traces and scores first, then the fraction of work handled
+by the numerical backend, then posterior accuracy and effective samples
+per second including warmup. A faster isolated gradient establishes only
+the cost of an evaluation. A fair inference comparison must also count
+how many evaluations the sampler needs.
