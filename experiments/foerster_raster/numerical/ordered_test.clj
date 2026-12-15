@@ -3,10 +3,15 @@
             [foerster-raster.numerical.kernel :as kernel]
             [foerster-raster.numerical.ordered :as raster]
             [org.replikativ.foerster.analysis :as a]
+            [org.replikativ.foerster.core :as infer]
+            [org.replikativ.foerster.moves.kernel :as k]
+            [org.replikativ.foerster.measure :as m]
+            [org.replikativ.spindel.core :as sp :refer [task]]
             [org.replikativ.foerster.dist :as d]
             [org.replikativ.foerster.effects :refer [observe sample]]
             [org.replikativ.foerster.ordered.anf :as anf]
             [org.replikativ.foerster.ordered.numeric :as numeric]
+            [org.replikativ.foerster.ordered.residual :as residual]
             [org.replikativ.foerster.ordered.score :as score]))
 
 (def hierarchical
@@ -95,6 +100,69 @@
         reference (fn [v] (score/joint marginal args (zipmap [:intercept :slope] v)))]
     (is (= [:intercept :slope] (:addresses bound)))
     (doseq [v [[0.0 0.0] [0.5 -1.0] [-1.7 0.2]]]
+      (let [[s g] (value+grad bound v)
+            h 1.0e-5]
+        (is (close? s (reference v)))
+        (doseq [j [0 1]]
+          (let [fd (/ (- (reference (update v j + h))
+                         (reference (update v j - h))) (* 2 h))]
+            (is (< (abs (- (nth g j) fd)) 1.0e-6))))))))
+
+(deftest async-hmc-snapshot
+  (let [program (score/lower (anf/prepare hierarchical) :x)
+        region #(numeric/specialize program [[%] [1.0]])
+        compiled (raster/prepare (region 0.0))
+        root (sp/world)]
+    (try
+      (sp/with-world root
+        (let [input (sp/signal root -4.0)
+              prefixes (atom 0)
+              snapshot (sp/spin (region (sp/await input)))
+              model-for (fn [data] #(task
+                                     (let [bound (sp/await (sp/task (swap! prefixes inc) ((:bind compiled) data)))
+                                           target (raster/block-dist bound)
+                                           x (sample target :id :mu :init [0.0])]
+                                       (sp/await (sp/task (first x))))))
+              kernel (k/hmc-kernel 250 {:step-size 0.25 :steps 8 :samples :all :burn 30})]
+          (doseq [y [-4.0 4.0]]
+            (reset! input y)
+            (let [before @prefixes
+                  result (sp/value (infer/kernel-infer (model-for (sp/value snapshot)) kernel 1 {:seed 77}) 60000 ::timeout)]
+              (is (= 1 (- @prefixes before)))
+              (is (not= ::timeout result))
+              (when-not (= ::timeout result)
+                (let [xs (mapv (comp m/get-value first) (m/get-particles result))]
+                  (is (> (count xs) 150))
+                  (is (< (abs (- (/ (reduce + xs) (count xs)) (/ y 1.02))) 0.45))))))))
+      (finally
+        (sp/release-world! root)
+        (is (sp/await-complete root 10000 false))))))
+
+(def robust
+  (a/model [xs ys labels]
+           (let [a (sample (d/normal 0 2) :id :a)
+                 b (sample (d/normal 0 2) :id :b)
+                 scale (+ 0.4 (* b b))]
+             (loop [i 0]
+               (when (< i (count ys))
+                 (observe (d/cauchy (+ a (* b (nth xs i))) scale) (nth ys i) :id [:y i])
+                 (recur (inc i))))
+             (loop [i 0]
+               (when (< i (count labels))
+                 (observe (d/bernoulli-logit (+ b (* a b))) (nth labels i) :id [:class i])
+                 (recur (inc i))))
+             [a b])))
+
+(deftest nonlinear-scores
+  (let [program (score/lower (anf/prepare robust))
+        data [[0.0 -1.2 3.4] [0.2 -0.5 1.5] [1 1 0 0]]
+        segments (residual/specialize program data)
+        compiled (raster/prepare-series segments)]
+    (is (= [1 1 3 4] (mapv :size segments)))
+    (doseq [args [data [[] [] []] [[0.0] [5.0] [1 0]]]
+            :let [bound ((:bind compiled) (residual/specialize program args))
+                  reference #(score/joint program args (zipmap [:a :b] %))]
+            v [[0.3 -0.6] [-0.1 1.0] [0.1 0.1]]]
       (let [[s g] (value+grad bound v)
             h 1.0e-5]
         (is (close? s (reference v)))

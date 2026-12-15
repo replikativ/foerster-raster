@@ -49,3 +49,79 @@ joint probabilities with the original program. They count kernel builds
 across different data lengths, including zero observations, and reuse a
 two-coordinate kernel across two models. This adapter remains experimental.
 It does not install a global backend or change inference dispatch.
+
+## Mixed tasks and numerical blocks
+
+The `async-hmc-snapshot` test in `ordered_test.clj` is a runnable example.
+A caller-side `spin` awaits a signal and specializes a region. The caller
+obtains the current value before starting inference in a separate family.
+A model then awaits a task to rebind the compiled kernel, samples the
+resulting block and awaits another task to consume the result. HMC replay
+runs the prefix once per chain. A change to the caller's signal produces
+a new binding for a new chain. This does not implement online filtering.
+
+For nonlinear full scores use the following from the REPL above.
+
+```clojure
+(require '[org.replikativ.foerster.ordered.residual :as residual])
+(def full (score/lower (anf/prepare examples/robust)))
+(def series (residual/specialize full [[0.2 1.1] [0.4 -0.3] [1 0]]))
+(def target (raster/prepare-series series))
+((:value+grad target) (double-array [0.2 0.5]))
+(def law (raster/block-dist target))
+```
+
+Initialize the site explicitly, for example with
+`(sample law :id :coefficients :init [0.0 0.0])` inside a task.
+The binding owns the data and coordinate order. The adapter compiles
+one kernel per distinct shape, capped at 32 shapes and 17 columns per
+reduction with a running score. Coordinate reads are invariant in the
+row loop and are bound once outside it. This gives reverse AD scalar
+accumulators and avoids repeated array gradient accumulation. Raster
+can still warn about Object-typed parameters of generated helpers.
+
+Raster's public compiled reverse path takes a named deftm. Its normalized
+scalar representation currently lacks compiled reverse execution. We keep
+that source adapter isolated until there is a typed input supporting
+ordered reductions, active arguments and compiled pullbacks together.
+
+## Fixed-step HMC smoke comparison
+
+Run from the Foerster checkout with JDK 25 and a Python environment
+containing PyMC 5.28.4, NumPy and ArviZ.
+
+```sh
+mkdir -p target
+N=../foerster-raster/experiments/foerster_raster/numerical
+FOERSTER=$PWD bash "$N/ordered.sh" -m foerster-raster.numerical.ordered-bench
+OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 python "$N/ordered_bench.py"
+python "$N/ordered_bench.py" target/{ordered,pymc}-{0,1}.json
+```
+
+The model has μ ~ Normal(0,10), x ~ Normal(μ,1), and 64 observations
+yᵢ ~ Normal(x,1), with standard deviations as second arguments.
+Target 0 retains both coordinates. Target 1 integrates x. PyMC uses
+a hand-derived sufficient statistic for the marginal and Foerster uses
+the ordered Gaussian innovations. Both use identity mass, eight steps,
+step size 0.1 for the full target or 0.2 for the marginal, and no adaptation.
+Warm gradient time includes the callable interface. Chain time excludes
+compilation and a 300-transition warmup. It includes two sequential chains
+of 1,200 transitions each, discarding 200 draws per chain. Foerster runs
+kernel-infer with world setup, replay, collection and teardown. PyMC uses
+HamiltonianMC.step directly with manual collection. The timing includes
+different driver costs. ArviZ diagnostics refer to μ alone.
+
+One local run gave the following results. Short runs are noisy.
+
+| Target | System | µs per value + gradient | Chain seconds | Bulk ESS/s | R-hat |
+|---|---|---:|---:|---:|---:|
+| Full | Foerster | 4.68 | 0.736 | 394 | 1.002 |
+| Full | PyMC | 7.36 | 0.405 | 601 | 1.004 |
+| Marginal | Foerster | 1.99 | 0.588 | 3460 | 1.000 |
+| Marginal | PyMC | 3.59 | 0.302 | 6861 | 1.001 |
+
+Before hoisting the invariant reads the same Foerster run took 341 and
+171 µs per gradient, respectively. On the full target 667 of 854 JFR
+execution samples included Raster dispatch. This result concerns the
+specific CPU backend and target. It does not measure GPU performance,
+default samplers, adaptation or automatic handling of arbitrary FRP code.

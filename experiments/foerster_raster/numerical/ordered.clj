@@ -2,28 +2,38 @@
   "Raster CPU adapter for verified Foerster numerical regions. Only the
   operation vocabulary and buffer indices enter code generation."
   (:require [foerster-raster.numerical.kernel :as kernel]
-            [org.replikativ.foerster.ordered.numeric :as numeric]))
+            [org.replikativ.foerster.block :as block]
+            [org.replikativ.foerster.ordered.numeric :as numeric]
+            [raster.sci.special]))
 
-(defn- kernel-form [body width]
+(defn- kernel-form [body width carry?]
   (let [cols (mapv #(symbol (str "c" %)) (range width))
-        signature (into '[theta :- (Array double) cnt :- Long]
+        ;; Coordinate reads are loop-invariant. Give reverse AD scalar
+        ;; carries so it scatters to the array once per coordinate.
+        indices (distinct (keep (fn [[op i]] (when (= op :theta) i))
+                                (tree-seq vector? #(filter vector? (rest %)) body)))
+        params (into {} (map (fn [i] [i (symbol (str "t" i))])) indices)
+        bindings (vec (mapcat (fn [i] [(params i) (list 'raster.arrays/aget 'theta i)]) indices))
+        signature (into (cond-> '[theta :- (Array double) cnt :- Long] carry? (into '[initial :- Double]))
                         (mapcat #(vector % :- '(Array double)) cols))]
     (letfn [(emit [[op x y]]
               (case op
                 :literal x
-                :theta (list 'raster.arrays/aget 'theta x)
+                :theta (params x)
                 :column (list 'raster.arrays/aget (cols x) 'i)
+                :log (list 'Math/log (emit x))
+                :softplus (list 'raster.sci.special/log1pexp (emit x))
                 :square (list 'let ['z (emit x)] '(raster.numeric/* z z))
                 (:add :subtract :multiply :divide)
                 (list (case op :add 'raster.numeric/+ :subtract 'raster.numeric/-
                             :multiply 'raster.numeric/* :divide 'raster.numeric//)
                       (emit x) (emit y))))]
       (list 'raster.core/deftm 'kernel signature :- 'Double
-            (list 'loop '[i 0 s 0.0]
-                  (list 'if '(< i (int cnt))
-                        (list 'let ['term (emit (second body))]
-                              '(recur (inc i) (raster.numeric/+ s term)))
-                        's))))))
+            (list 'let bindings (list 'loop (if carry? '[i 0 s initial] '[i 0 s 0.0])
+                                      (list 'if '(< i (int cnt))
+                                            (list 'let ['term (emit (second body))]
+                                                  '(recur (inc i) (raster.numeric/+ s term)))
+                                            's)))))))
 
 (defn- layout [region]
   (let [{:keys [columns addresses body]} (numeric/verify! region)]
@@ -38,7 +48,7 @@
   returned addresses on each binding. Values are in natural coordinates."
   [region]
   (let [[dimension width body :as key] (layout region)
-        f (kernel/build-kernel (kernel-form body width))
+        f (kernel/build-kernel (kernel-form body width false))
         bind (fn [{:keys [size columns addresses] :as next-region}]
                (when-not (= key (layout next-region))
                  (throw (ex-info "New numerical layout" {:reason :new-layout})))
@@ -54,3 +64,51 @@
                       (throw (ex-info "Invalid numerical evaluation" {:reason :numerical-range})))
                     [score grad]))})]
     (assoc (bind region) :bind bind)))
+
+(defn block-dist
+  "One explicitly initialized HMC site. The binding is a fixed snapshot
+  for this target. All factors in the region are already included."
+  [{:keys [addresses value+grad]}]
+  (block/block-dist
+   (block/block {:block/id ::ordered
+                 :block/latents (mapv #(hash-map :name % :shape [] :support :real) addresses)}
+                {:log-density (fn [theta _] (first (value+grad theta)))
+                 :value+grad (fn [theta _] (value+grad theta))})
+   nil))
+
+(defn prepare-series
+  "Compile distinct reduction shapes once. Each reduction starts at the
+  preceding score. Their pullbacks add because the carry is additive."
+  [regions]
+  (let [keys (distinct (map layout regions))
+        _ (when (or (empty? keys) (> (count keys) 32) (some #(> (second %) 17) keys))
+            (throw (ex-info "Unsupported reduction series" {:reason :kernel-budget})))
+        kernels (into {} (map (fn [[_ width body :as key]]
+                                [key (kernel/build-kernel (kernel-form body width true))])) keys)
+        bind (fn [segments]
+               (let [addresses (:addresses (first segments))
+                     dim (count addresses)
+                     steps (mapv (fn [{:keys [size columns] :as region}]
+                                   (let [f (get kernels (layout region))]
+                                     (when-not (and f (= addresses (:addresses region)))
+                                       (throw (ex-info "New numerical layout" {:reason :new-layout})))
+                                     (fn [theta s] (apply f theta size s columns)))) segments)]
+                 (when (empty? steps) (throw (ex-info "Empty score" {:reason :empty})))
+                 {:addresses addresses
+                  :value+grad
+                  (fn [^doubles theta]
+                    (when-not (= dim (alength theta))
+                      (throw (ex-info "Wrong parameter count" {:reason :dimension})))
+                    (let [grad (double-array dim)
+                          score (reduce (fn [s step]
+                                          (let [[v g] (step theta s)]
+                                            (when-not (= dim (count g))
+                                              (throw (ex-info "Invalid gradient" {:reason :dimension})))
+                                            (dotimes [j dim]
+                                              (aset grad j (+ (aget grad j) (double (nth g j)))))
+                                            v)) 0.0 steps)]
+                      (when-not (and (Double/isFinite (double score))
+                                     (every? #(Double/isFinite (double %)) grad))
+                        (throw (ex-info "Invalid numerical evaluation" {:reason :numerical-range})))
+                      [score grad]))}))]
+    (assoc (bind regions) :bind bind :kernel-count (count kernels))))
