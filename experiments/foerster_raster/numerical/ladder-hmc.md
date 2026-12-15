@@ -89,3 +89,25 @@ to skip Python allocation measurement. Run JFR separately from timings.
 bash "$N/ordered.sh" "$N/ladder_golf_profile.clj"
 jfr print --events jdk.ObjectAllocationSample --stack-depth 24 --json target/hmc/golf.jfr | python3 "$N/ladder_golf_profile.py"
 ```
+
+## Loop pullback follow-up
+
+[Golf measurements](ladder-golf-followup.csv) use the previous baseline
+and a fresh JVM with Raster bd8d04ed. Run the Foerster command above with
+`golf-small golf-medium golf-large` after the output path. Compare the
+resulting JSON lines by fixture digest, size, seed, score, gradient,
+accepted count and draws. All 9,600 retained values and all 12 acceptance
+counts matched exactly. These are separate runs on a shared machine.
+Build times are sensitive to which model compiles first.
+
+Golf reads its parameters into scalar locals before the loop. Raster
+previously also differentiated the original array at every step, adding
+a full zero array to the gradient. Reusing the lexical input analysis
+for the loop pullback leaves the array gradient to the enclosing bindings.
+On 608 rows a same-JVM probe of one score and gradient at [0.2, −0.1]
+counted 609 array-array calls to `grad-acc` before and one after the change.
+Sampling time for four chains fell from 82.85 to 6.42 seconds. JVM
+allocation fell from 17.76 to 4.73 MB per transition. PyMC took 4.29
+seconds. Models reading parameters directly inside a loop retain those
+inputs, so this mechanism has narrower applicability than general loop
+optimization.
