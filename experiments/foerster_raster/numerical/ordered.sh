@@ -4,8 +4,12 @@ set -eu
 bridge=$(cd "$(dirname "$0")/../../.." && pwd)
 cd "${FOERSTER:-$bridge/../foerster-compiler-review}"
 raster=${RASTER:-$bridge/../raster}
+extra=""
+if [[ -n "${PARTIAL_CPS:-}" ]]; then
+  extra="org.replikativ/partial-cps {:local/root \"$PARTIAL_CPS\"}"
+fi
 deps="{:paths [\"src\" \"$bridge/experiments\"]
-       :deps {org.replikativ/raster {:local/root \"$raster\"}}}"
+       :deps {$extra org.replikativ/raster {:local/root \"$raster\"}}}"
 opts=(-J-Xmx3g -J-XX:ActiveProcessorCount=4 -J-Xss8m -J--enable-native-access=ALL-UNNAMED
       -J--add-modules=jdk.incubator.vector -J-XX:ReservedCodeCacheSize=512m
       -Sdeps "$deps" -M:ordered-ir)
