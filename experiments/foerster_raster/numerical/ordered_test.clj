@@ -271,3 +271,17 @@
       (finally
         (sp/release-world! root)
         (is (sp/await-complete root 15000 false))))))
+
+(deftest single-row-snapshot
+  (let [column (double-array [2.0])
+        row {:size 1 :addresses [:x :z] :columns [column]
+             :body [:ordered-sum [:multiply [:column 0] [:theta 0]]]}
+        second-row (assoc row :body [:ordered-sum [:square [:theta 1]]])
+        compiled (raster/prepare-snapshot [row second-row])]
+    (aset column 0 7.0)
+    (is (nil? (:bind compiled)))
+    (is (= [15.0 [2.0 6.0]] (value+grad compiled [3.0 3.0])))
+    (doseq [bad [[] [row (assoc second-row :addresses [:z :x])]
+                 [(assoc row :size 2 :columns [(double-array [1 2])])]
+                 [(assoc row :columns [(double-array [##Inf])])]]]
+      (is (thrown? clojure.lang.ExceptionInfo (raster/prepare-snapshot bad))))))

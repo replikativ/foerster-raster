@@ -58,9 +58,7 @@
      :candidates [[:long (hmc 6)] [:mh (moves #(walk % 1.4))]
                   [:short (hmc 3)] [:small (moves #(walk % 0.55))]]}))
 
-(defn chain [{:keys [starts calls app]} burn draws kernel seed]
-  (reset! starts 0)
-  (reset! calls 0)
+(defn sample-chain [app burn draws kernel seed]
   (let [k (assoc kernel :burn burn :num-iterations (+ burn draws))
         start (System/nanoTime)
         root (sp/world)
@@ -74,9 +72,17 @@
                (when-not (sp/await-complete root 15000 false)
                  (throw (ex-info "World cleanup" {})))))
         seconds (/ (- (System/nanoTime) start) 1.0e9)]
-    (when-not (and (= 1 @starts) (= (inc (* (or (::proposals kernel) 2) (+ burn draws))) @calls) (= draws (count xs)))
-      (throw (ex-info "Replay counts" {:starts @starts :calls @calls :draws (count xs)})))
-    {:draws xs :seconds seconds :calls @calls}))
+    (when-not (= draws (count xs))
+      (throw (ex-info "Draw count" {:draws (count xs)})))
+    {:draws xs :seconds seconds}))
+
+(defn chain [{:keys [starts calls app]} burn draws kernel seed]
+  (reset! starts 0)
+  (reset! calls 0)
+  (let [{:keys [draws] :as result} (sample-chain app burn draws kernel seed)]
+    (when-not (and (= 1 @starts) (= (inc (* (or (::proposals kernel) 2) (+ burn (count draws)))) @calls))
+      (throw (ex-info "Replay counts" {:starts @starts :calls @calls :draws (count draws)})))
+    (assoc result :calls @calls)))
 
 (defn fixtures []
   (let [binder (atom nil)

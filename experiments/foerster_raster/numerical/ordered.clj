@@ -142,3 +142,26 @@
   same application. The original trace retains all observations."
   [application address iterations options]
   (force/kernel iterations address (force/prepare application address prepare-series) options))
+
+(defn prepare-snapshot
+  "Specialize a short series of single-row regions into one ordered sum.
+  Own a frozen snapshot of column values. Never rebind this code to new data."
+  [segments]
+  (let [addresses (:addresses (first segments))
+        budget (volatile! 512)
+        term (fn [segment]
+               (let [{:keys [body columns size]} (numeric/verify! segment)]
+                 (when-not (and (= size 1) (= addresses (:addresses segment)))
+                   (throw (ex-info "Expected compatible singleton regions" {:reason :snapshot-layout})))
+                 (letfn [(freeze [[op x :as node]]
+                           (when (neg? (vswap! budget dec))
+                             (throw (ex-info "Snapshot expression budget" {:reason :snapshot-budget})))
+                           (case op
+                             :column [:literal (aget ^doubles (columns x) 0)]
+                             (:theta :literal) node
+                             (into [op] (map freeze (rest node)))))]
+                   (freeze (second body)))))
+        _ (when-not (<= 1 (count segments) 16)
+            (throw (ex-info "Snapshot segment budget" {:reason :snapshot-budget})))
+        sum (reduce (fn [s x] [:add s (term x)]) [:literal 0.0] segments)]
+    (dissoc (prepare {:addresses addresses :size 1 :columns [] :body [:ordered-sum sum]}) :bind)))
