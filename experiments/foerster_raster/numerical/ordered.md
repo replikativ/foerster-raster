@@ -119,7 +119,13 @@ so use these timings for investigation only. Large Radon has 171 segments
 but needs only two kernels. Tracking and volatility reuse three kernels
 each but alternate layouts over hundreds of segments. Further work should
 measure invocation and gradient allocation separately from arithmetic.
-The numerical adapter does not reconstruct the original model result.
+
+The current ladder binds the whole Foerster plan. Raster consumes its score
+segments while Foerster reconstructs the original return value. The harness
+checks the initial result and runs two short chains with the same seed,
+comparing projected draws against full score interpretation at the retained
+coordinates. These are integration checks only. The historical timings above
+exclude this extra validation.
 
 Raster's public compiled reverse path takes a named deftm. Its normalized
 scalar representation currently lacks compiled reverse execution. We keep

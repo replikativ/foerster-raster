@@ -2,8 +2,9 @@
   "Compile the numerical scores from Foerster's comparison ladder.
   Run with ordered.sh -m foerster-raster.numerical.ordered-ladder target/ordered-inputs.json."
   (:require [foerster-raster.numerical.ordered :as adapter]
-            [org.replikativ.foerster.ordered.anf :as anf]
-            [org.replikativ.foerster.ordered.residual :as residual]
+            [org.replikativ.foerster.analysis :as a]
+            [org.replikativ.foerster.ordered.complete :as complete]
+            [org.replikativ.foerster.ordered.dense :as dense]
             [org.replikativ.foerster.ordered.score :as score]))
 
 (load-file "experiments/comparison/ladder/foerster.clj")
@@ -25,12 +26,12 @@
     (nth (sort-by first (repeatedly 9 batch)) 4)))
 
 (defn check-case [{:keys [name level args]}]
-  (let [program (score/lower (anf/prepare (comparison.ladder/models name)))
-        regions (residual/specialize program args 100000)
+  (let [app (apply a/application (comparison.ladder/models name) args)
+        {:keys [program inputs decode result] regions :segments :as plan} (complete/plan app)
         {:keys [addresses value+grad kernel-count indexed-kernel-count]} (adapter/prepare-series regions)
         dim (count addresses)
         q (mapv #(* 0.2 (Math/sin (+ 1.0 %))) (range dim))
-        reference #(score/joint program args (zipmap addresses %))
+        reference #(score/joint program inputs (zipmap addresses %))
         [v g] (value+grad (double-array q))
         h 1.0e-5
         ctx {:model name :size level}
@@ -38,6 +39,16 @@
                      (for [i (range dim)] (assoc (vec (repeat dim 0.0)) i 1.0))
                      (for [k [1.1 2.2 3.3]]
                        (mapv #(Math/cos (* k %)) (range dim))))]
+    (when-not (and (= addresses (:addresses plan))
+                   (= (result (decode q)) (:result (score/evaluate program inputs (zipmap addresses q)))))
+      (throw (ex-info "Coordinate or result mismatch" ctx)))
+    (let [opts {:eps 1.0e-5 :steps 1 :burn 1 :draws 2 :seed 43}
+          bound (assoc plan :value+grad value+grad)
+          run (dense/chain bound q opts)
+          reference-result (fn [xs] (:result (score/evaluate program inputs (zipmap addresses xs))))
+          expected (dense/chain (assoc bound :result reference-result) q opts)]
+      (when-not (and (= 2 (count (:draws run))) (= expected run))
+        (throw (ex-info "Retained draw mismatch" ctx))))
     (check-close v (reference q) 1.0e-10 ctx)
     (doseq [direction directions]
       (let [at (fn [h] (reference (mapv #(+ %1 (* h %2)) q direction)))
